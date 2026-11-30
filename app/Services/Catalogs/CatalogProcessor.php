@@ -240,7 +240,7 @@ class CatalogProcessor
             if (! $product || ! $product->colors()->whereKey($photo->color_id)->exists()) {
                 continue;
             }
-            $sort = ((int) $photo->proposal['ordinal'] + 1) * 10;
+            $sort = (int) $photo->proposal['ordinal'] + 1;
             $existing = ColorImage::where('product_id', $photo->product_id)->where('color_id', $photo->color_id)->where('sort_order', $sort)->get();
             $url = $photo->applied['image_url'];
             $before = $existing->count() === 1 ? $this->imageValues($existing->first()) : [];

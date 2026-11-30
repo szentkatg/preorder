@@ -10,6 +10,7 @@ use App\Models\CatalogProcessingBatch;
 use App\Models\CatalogProcessingItem;
 use App\Models\CatalogProcessingRun;
 use App\Models\Color;
+use App\Models\ColorImage;
 use App\Models\ItemMainGroup;
 use App\Models\OrderSheetType;
 use App\Models\Product;
@@ -227,9 +228,41 @@ class CatalogProcessingTest extends TestCase
         $this->assertSame('ready', $urlRun->fresh()->status);
         $this->apply($urlRun->fresh(), $urlRun->items()->pluck('id')->all());
         $this->assertSame('applied', $urlRun->fresh()->status);
-        $this->assertDatabaseHas('color_images', ['product_id' => $this->product->id, 'color_id' => $this->color->id, 'sort_order' => 10]);
+        $this->assertDatabaseHas('color_images', ['product_id' => $this->product->id, 'color_id' => $this->color->id, 'sort_order' => 1]);
         $this->processor->rollback($this->admin, $urlRun->fresh());
         $this->assertDatabaseCount('color_images', 0);
+    }
+
+    public function test_photo_urls_use_unit_steps_replace_legacy_primary_and_preserve_other_slots(): void
+    {
+        $primary = ColorImage::create(['product_id' => $this->product->id, 'color_id' => $this->color->id,
+            'sort_order' => 1, 'image_url' => 'color-images/old-primary.jpg', 'active' => true]);
+        $untouched = ColorImage::create(['product_id' => $this->product->id, 'color_id' => $this->color->id,
+            'sort_order' => 10, 'image_url' => 'color-images/existing-extra.jpg', 'active' => true]);
+        $photos = $this->ready('photos');
+        File::ensureDirectoryExists(public_path('product-images'));
+        foreach ([0, 1, 2] as $ordinal) {
+            $url = 'product-images/test-'.$ordinal.'.jpg';
+            $upload = UploadedFile::fake()->image('image.jpg');
+            File::put(public_path($url), file_get_contents($upload->getRealPath()));
+            $this->proposal($photos, ['kind' => 'photos', 'color_id' => $this->color->id, 'state' => 'applied',
+                'proposal' => ['ordinal' => $ordinal, 'filename' => 'test-'.$ordinal.'.jpg'],
+                'applied' => ['image_url' => $url]]);
+        }
+        $run = $this->processor->start($this->admin, $this->batch, 'urls');
+        $this->processor->execute($run);
+        $items = $run->items()->where('state', 'proposed')->orderBy('id')->get();
+        $orders = $items->pluck('proposal.sort_order')->sort()->values()->all();
+        $this->assertSame([1, 2, 3], $orders);
+        $first = $items->firstWhere('proposal.sort_order', 1);
+        $this->assertSame($primary->id, $first->before['id']);
+        $this->apply($run->fresh(), $items->pluck('id')->all());
+        $this->assertSame('product-images/test-0.jpg', $primary->fresh()->image_url);
+        $this->assertDatabaseCount('color_images', 4);
+        $this->assertSame('color-images/existing-extra.jpg', $untouched->fresh()->image_url);
+        $this->processor->rollback($this->admin, $run->fresh());
+        $this->assertSame('color-images/old-primary.jpg', $primary->fresh()->image_url);
+        $this->assertDatabaseCount('color_images', 2);
     }
 
     public function test_arbitrary_urls_and_internal_addresses_are_not_fetched(): void

@@ -81,7 +81,12 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 
 - A kiválasztott katalógus hatókörének meglévő képhivatkozásait ellenőrzi.
 - Az elfogadott fotócsomagok legutóbbi modell/szín/képsorszám párosításából
-  javasolja a `color_images` létrehozását vagy URL-frissítését. Képsorrend: 10,20,30…
+  javasolja a `color_images` létrehozását vagy URL-frissítését. Képsorrend: 1,2,3…
+  (a fotó 0-alapú képsorszáma + 1). A képek sorrendje nem tízes lépésű;
+  csak a katalógusbeli terméksorrend használ 10,20,30… értékeket. A régi, 1-es
+  sorrendű elsődleges képet az új, 1-es sorrendű javaslat cseréli. A már korábban
+  létrehozott futások és képsorok nem számozódnak át és nem törlődnek automatikusan;
+  az új sorrendhez új fotóhivatkozás-előnézet szükséges.
 - Duplikált képsorrend esetén nincs automatikus felülírás. Párosítás nélküli
   régi URL csak diagnosztikai sor, nem kerül automatikusan törlésre.
 - A helyi fájl valódi, olvasható képfájl kell legyen. Külső URL-nél csak a
