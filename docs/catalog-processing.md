@@ -1,7 +1,7 @@
 # Katalógusfeldolgozás
 
 Admin menüpont: **Törzsadatok → Katalógus feldolgozása** (`/admin/catalog-processing`).
-Négy egymástól független, háttérben futó művelet. Nincs OCR, felhős AI vagy
+Négy feldolgozási művelet és egy automatikus, háttérben futó modellkód-ellenőrzés. Nincs OCR, felhős AI vagy
 katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF szükséges.
 
 ## Használat
@@ -13,12 +13,27 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
    a JPEG/PNG/WebP termékfotókat ZIP-ben vagy mappaválasztással.
    Nagy képmennyiséghez a ZIP ajánlott. A mappaválasztás böngészőtámogatás- és
    PHP `max_file_uploads`-függő; hiányos feltöltést a fájldarabszám ellenőrzése elutasít.
+   A ZIP-ben lévő Windows `thumb.db`, `Thumbs.db` és `desktop.ini` fájlokat kihagyjuk;
+   veszélyes útvonalat vagy más nem támogatott fájlt továbbra is elutasítunk, a fájlnév megjelölésével.
+   Feltöltés után automatikusan indul a modellkód-ellenőrzés. A kiválasztott szezon,
+   márka és rendelőlaptípus törzsbeli kódjainak minden PDF-előfordulását számolja,
+   az azonos oldalon lévő ismétléseket is. Kódonként megmutatja a modelltörzs nevét,
+   az előfordulások számát és a fizikai PDF-oldalakat. A normalizálás miatt ütköző
+   törzsbeli kódokat is jelzi. Az ismeretlen, törzsben nem szereplő PDF-kódokat nem
+   ismeri fel automatikusan. A többszöri megjelenés figyelmeztetés: lehet szándékos,
+   nem feltétlenül katalógushiba. Az ellenőrzés külön újraindítható a 0. művelettel.
 3. Válasszon feldolgozási műveletet. A munkamenet és futás később is megnyitható.
    A várakozó/futó feladat státusza 4 másodpercenként frissül; az oldal elhagyható.
 4. Nézze át a javaslatokat. Az előnézet nem módosít törzset és nem kapcsol át
    katalógust. A kijelölés kezdetben üres. A „Minden szűrt javaslat kijelölése”
    az összes találati oldal alkalmazható javaslatait jelöli, nem csak az aktuális 50 sort.
 5. A megerősítő ablak után a kijelölt változások alkalmazása is háttérben fut.
+   A sárga folyamatjelzés alatt még ne ellenőrizze a törzset. A zöld befejezési
+   üzenet mutatja, hány tétel frissült és hány alkalmazható javaslat maradt.
+   Részleges alkalmazás után a többi sor továbbra is kijelölhető; a korábbi verzió
+   által idő előtt lezárt részleges futásokat is lehet folytatni. Az egyes mentési
+   körök felhasználóval, időponttal és tételazonosítókkal a futásnaplóba kerülnek.
+   A „Jelenlegi érték” oszlop továbbra is az előnézetkori állapotot mutatja.
 
 ### 1. Fotók párosítása és átnevezése
 
@@ -44,7 +59,10 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 - A modellkód szóköz/kötőjel/alsóvonás eltérésekkel is kereshető; a kódrészlet
   nem egyezhet más hosszabb kód közepén.
 - Sorrendjavaslat: PDF-oldalanként vizuális sorok, fentről lefelé, balról jobbra.
-  A `catalog_sort` globális sorrendjavaslat; `catalog_group_sort` nem változik.
+  A `catalog_sort` globális sorrendjavaslat 10, 20, 30… lépésekben, hogy legyen hely
+  kézi beszúráshoz; a többször előforduló modell csak egy helyet foglal a sorrendben.
+  A `catalog_group_sort` nem változik. Már elkészült futások javaslatai nem íródnak
+  át automatikusan; a tízes sorrendhez új előnézet szükséges.
 - A meglévő és javasolt érték külön látszik; több PDF-oldalon előforduló modell
   és hiányzó modell külön állapotot kap. A hiányzó modell nem törlődik.
 - A javaslat kézzel javítható. PDF-en kívülre mutató oldalszám nem menthető.
@@ -95,12 +113,31 @@ nem ír felül. Publikus fájlokat nem töröl automatikusan, így a már haszn�
 hivatkozások megmaradnak. Közvetlenül használt fotócsomag csak a hivatkozásfrissítés
 visszavonása után vonható vissza. Takarítás külön, ellenőrzött művelet legyen.
 
+## Tárhelytakarítás
+
+- A kiválasztott, nem futó futásnál a **Futás munkafájljainak törlése** gomb
+  megerősítés előtt megmutatja a pontos privát könyvtárat, fájldarabszámot és MB-ot.
+- A privát előnézetek és munkafájlok végleg törlődnek. A futás adatbázisbeli naplója,
+  javaslatai és korábbi/alkalmazott értékei megmaradnak. Törölt előnézet nem
+  szerkeszthető és nem alkalmazható; a megmaradt forrásból új futás indítható.
+- A közös PDF és feltöltött eredeti képek külön, a **Feltöltött forrásfájlok törlése**
+  művelettel távolíthatók el, miután ugyanennek a munkamenetnek minden futását
+  kitakarították. Ezután új feldolgozáshoz új feltöltés kell.
+- Várakozó, feldolgozó vagy alkalmazó feladat mellett az adott munkamenetben
+  semmilyen takarítás nem végezhető. Útvonal- és szimbolikuslink-ellenőrzés védi
+  a többi könyvtárat; a törlést a végrehajtáskor is újra ellenőrizzük.
+- Kizárólag `Apply:Catalog` jogosultsággal érhető el. Nincs automatikus törlés.
+- **A publikus fotók, PDF-ek és katalógusoldalak nem törlődnek**, még akkor sem,
+  ha pillanatnyilag nincsenek kiválasztva: visszavonás és régi hivatkozások is
+  használhatják őket. Ez a funkció a feldolgozási munkaterületet takarítja,
+  nem általános nyilvánosfájl-törlő.
+
 Nem változik: ár, rendelés, termék/szín aktív állapota, partnerláthatóság,
 terméknevek és katalóguscsoportok.
 
 ## Telepítési előfeltételek – nem sima kód-pull
 
-2026.11.30-i élő előellenőrzés: NAS app Python 3.13.5, `venv` van, `pip` /
+Az első, 2026.11.30-i telepítés előtti előellenőrzés: NAS app Python 3.13.5, `venv` van, `pip` /
 `ensurepip`, Pillow és PDFium nincs. Teszttárhelyen az alapértelmezett Python
 3.6.8 nem használható, de `/opt/alt/python311/bin/python3.11` elérhető.
 A NAS SSH-felhasználónak nincs Docker-socket írási joga, és az általános
@@ -112,11 +149,12 @@ A javasolt `preorder-v2-dev-catalog-worker` az app aktuális image-ét, a projek
 ismert bind mountját és privát Docker-hálózatát használja, `www-data` userrel.
 Az első indításkor a `storage/app/private/catalog-runtime/worker-ready` jelzőre
 várjon: ezt csak a csomagtelepítés, migráció és ellenőrzések után szabad létrehozni.
-A futó rendszer még a régi verzión maradt, maintenance nem indult.
-
-A funkció külön migrációt és **tartós háttérfeldolgozó környezetet** igényel.
-A telepítő segédparancs védelmeit emiatt nem szabad megkerülni. Az éles rendszeren
-és a NAS-on ebben a fejlesztési lépésben nem történt módosítás.
+A funkció első telepítése külön migrációt és **tartós háttérfeldolgozó környezetet**
+igényel. A telepítő segédparancs védelmeit emiatt nem szabad megkerülni.
+A NAS/teszt előkészítés külön privát venv-be telepítette a PDFium/Pillow csomagokat;
+a rendszer Pythonját nem módosította. A jelenlegi használhatóságot a
+`catalog:doctor --queue-probe` ellenőrzi, nem a rendszer Pythonjának importlistája.
+A jelen dokumentumban leírt további javításokhoz nincs új adatbázis-migráció.
 
 1. Python 3.11+ és külön virtuális környezet. Példa Linuxon, az alkalmazás
    könyvtárából, rendszergazda által engedélyezett helyre:

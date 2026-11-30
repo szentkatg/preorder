@@ -16,6 +16,7 @@ use App\Models\Product;
 use App\Models\Season;
 use App\Models\SizeRange;
 use App\Models\User;
+use App\Services\Catalogs\CatalogCleanup;
 use App\Services\Catalogs\CatalogImageUrlChecker;
 use App\Services\Catalogs\CatalogProcessor;
 use Filament\Facades\Filament;
@@ -126,7 +127,7 @@ class CatalogProcessingTest extends TestCase
         $yes = $this->proposal($run);
         $no = $this->proposal($run, ['label' => 'Not selected']);
         $this->apply($run, [$yes->id]);
-        $this->assertSame('applied', $run->fresh()->status);
+        $this->assertSame('ready', $run->fresh()->status);
         $this->assertSame('proposed', $no->fresh()->state);
         $this->assertDatabaseHas('products', ['id' => $this->product->id, 'catalog_page' => 4, 'catalog_sort' => 20, 'visible_to_partners' => false]);
         $this->assertSame($this->admin->id, $run->fresh()->applied_by);
@@ -284,7 +285,8 @@ class CatalogProcessingTest extends TestCase
         $item = $this->proposal($run);
         Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
             ->assertSee('Termékfotók párosítása')->assertSee('JPG-k készítése')
-            ->call('editItem', $item->id)->set('edit.catalog_page', 8)->call('saveItem')
+            ->call('editItem', $item->id)->assertDispatched('open-modal', id: 'catalog-proposal-edit')
+            ->set('edit.catalog_page', 8)->call('saveItem')->assertDispatched('close-modal', id: 'catalog-proposal-edit')
             ->assertHasNoErrors()->call('selectAll')->assertSet('selected', [(string) $item->id]);
         $this->assertSame(8, $item->fresh()->proposal['catalog_page']);
         $this->assertSame(2, $this->product->fresh()->catalog_page);
@@ -357,14 +359,21 @@ class CatalogProcessingTest extends TestCase
         $pdf .= "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n".$xref."\n%%EOF\n";
         $batch = $this->processor->createBatch($this->admin, $this->catalog, UploadedFile::fake()->createWithContent('digital.pdf', $pdf),
             [UploadedFile::fake()->image('B10024W27_BLACK.png', 80, 80)], null);
-        foreach (['metadata', 'pages'] as $operation) {
+        foreach (['validation', 'metadata', 'pages'] as $operation) {
             $run = $this->processor->start($this->admin, $batch, $operation, 150);
             $this->processor->execute($run);
             $this->assertSame('ready', $run->fresh()->status, $run->fresh()->error ?? '');
             $this->assertSame(1, $run->fresh()->summary['page_count']);
+            if ($operation === 'validation') {
+                $this->assertSame([], $run->fresh()->summary['duplicates']);
+                $this->assertSame(1, $run->fresh()->summary['checked_models']);
+
+                continue;
+            }
             $item = $run->items()->firstOrFail();
             if ($operation === 'metadata') {
                 $this->assertSame(1, $item->proposal['catalog_page']);
+                $this->assertSame(10, $item->proposal['catalog_sort']);
             } else {
                 $this->assertFileExists($this->processor->artifact($run, 'page-001.jpg'));
             }
@@ -386,5 +395,214 @@ class CatalogProcessingTest extends TestCase
         $this->apply($urls->fresh(), $urls->items()->pluck('id')->all());
         $this->assertSame('applied', $urls->fresh()->status);
         $this->assertDatabaseCount('color_images', 1);
+    }
+
+    public function test_upload_automatically_queues_duplicate_validation_without_writing_products(): void
+    {
+        $this->post(route('admin.catalog-processing.upload'), ['catalog_id' => $this->catalog->id,
+            'pdf' => $this->pdf(), 'expected_photos' => 0])->assertRedirect();
+        $run = CatalogProcessingRun::latest('id')->firstOrFail();
+        $this->assertSame('validation', $run->operation);
+        $this->assertSame('queued', $run->status);
+        Queue::assertPushed(ProcessCatalog::class, fn ($job) => $job->runId === $run->id && ! $job->apply);
+        $this->assertSame(2, $this->product->fresh()->catalog_page);
+    }
+
+    public function test_zip_windows_metadata_is_ignored_but_unsafe_files_are_not(): void
+    {
+        $photo = UploadedFile::fake()->image('test.jpg');
+        $path = tempnam(sys_get_temp_dir(), 'catzip');
+        $zip = new \ZipArchive;
+        $zip->open($path, \ZipArchive::OVERWRITE);
+        $zip->addFile($photo->getRealPath(), 'pictures/test.jpg');
+        $zip->addFromString('pictures/Thumbs.db', 'metadata');
+        $zip->addFromString('pictures/thumb.db', 'metadata');
+        $zip->addFromString('desktop.ini', 'metadata');
+        $zip->close();
+        try {
+            $batch = $this->processor->createBatch($this->admin, $this->catalog, $this->pdf(), [],
+                new UploadedFile($path, 'photos.zip', 'application/zip', null, true));
+            $this->assertCount(1, $batch->images);
+            $zip->open($path);
+            $zip->addFromString('../Thumbs.db', 'unsafe');
+            $zip->close();
+            $this->expectException(ValidationException::class);
+            $this->processor->createBatch($this->admin, $this->catalog, $this->pdf(), [],
+                new UploadedFile($path, 'photos.zip', 'application/zip', null, true));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function test_remaining_proposals_can_be_applied_after_a_partial_or_legacy_completed_run(): void
+    {
+        $other = $this->product->replicate();
+        $other->model_code = 'B99999W27';
+        $other->save();
+        $run = $this->ready();
+        $one = $this->proposal($run);
+        $two = $this->proposal($run, ['product_id' => $other->id]);
+        $this->apply($run, [$one->id]);
+        $this->assertSame('ready', $run->fresh()->status);
+        $this->assertSame(1, $run->fresh()->summary['last_application']['remaining']);
+        // Old releases prematurely closed partial runs. No database repair is needed.
+        $run->update(['status' => 'applied']);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->call('selectAll')->assertSet('selected', [(string) $two->id]);
+        $this->apply($run->fresh(), [$two->id]);
+        $this->assertSame('applied', $run->fresh()->status);
+        $this->assertSame(0, $run->fresh()->summary['last_application']['remaining']);
+        $this->assertCount(2, $run->fresh()->summary['applications']);
+        $this->assertSame(4, $other->fresh()->catalog_page);
+    }
+
+    public function test_partial_photo_packages_remain_available_to_url_proposals(): void
+    {
+        $run = $this->ready('photos');
+        $item = $this->proposal($run, ['kind' => 'photos', 'state' => 'applied', 'color_id' => $this->color->id,
+            'proposal' => ['ordinal' => 0, 'filename' => 'test.jpg'], 'applied' => ['image_url' => 'missing.jpg']]);
+        $urls = $this->processor->start($this->admin, $this->batch, 'urls');
+        $this->processor->execute($urls);
+        $this->assertSame(1, $urls->items()->count());
+        $this->assertSame('missing.jpg', $urls->items()->firstOrFail()->proposal['image_url']);
+    }
+
+    public function test_pagination_uses_filament_and_completed_apply_is_visible(): void
+    {
+        $run = $this->ready();
+        for ($i = 0; $i < 51; $i++) {
+            $this->proposal($run);
+        }
+        $run->update(['summary' => ['last_application' => ['count' => 3, 'remaining' => 51]]]);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSeeHtml('fi-pagination')->assertSee('most már ellenőrizhetők')
+            ->assertSee('51 alkalmazható javaslat')->assertDontSeeHtml('class="w-5 h-5"');
+        if (getenv('CATALOG_CAPTURE') === '1') {
+            app()->usePublicPath(base_path('public'));
+            try {
+                $response = $this->get(CatalogProcessing::getUrl(['batch' => $this->batch->id]));
+                File::ensureDirectoryExists(base_path('.tmp/catalog-qa/ui'));
+                File::put(base_path('.tmp/catalog-qa/ui/workbench.html'), $response->getContent());
+                $editor = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+                    ->call('editItem', $run->items()->firstOrFail()->id);
+                File::put(base_path('.tmp/catalog-qa/ui/editor.html'), $editor->html());
+                File::put(base_path('.tmp/catalog-qa/ui/editor-response.json'), json_encode([
+                    'snapshot' => $editor->snapshot, 'effects' => $editor->effects,
+                ], JSON_THROW_ON_ERROR));
+            } finally {
+                app()->usePublicPath($this->publicRoot);
+            }
+        }
+    }
+
+    public function test_cleanup_only_removes_the_exact_private_run_directory_and_preserves_audit_and_public_files(): void
+    {
+        $run = $this->ready();
+        $item = $this->proposal($run);
+        $artifact = $this->processor->artifact($run, 'page-001.jpg');
+        File::put($artifact, 'private work');
+        File::ensureDirectoryExists(public_path('product-images/catalog-run-'.$run->id));
+        $published = public_path('product-images/catalog-run-'.$run->id.'/saved.jpg');
+        File::put($published, 'public image');
+        $other = $this->ready();
+        $otherArtifact = $this->processor->artifact($other, 'page-001.jpg');
+        File::put($otherArtifact, 'other work');
+        $cleanup = app(CatalogCleanup::class);
+        $plan = $cleanup->preview($this->admin, $run);
+        $this->assertSame(strlen('private work'), $plan['bytes']);
+        $result = $cleanup->clean($this->admin, $run);
+        $this->assertTrue($result['complete']);
+        $this->assertFileDoesNotExist($artifact);
+        $this->assertFileExists($published);
+        $this->assertFileExists($otherArtifact);
+        Storage::disk('local')->assertExists($this->batch->pdf_path);
+        $this->assertNotNull($item->fresh());
+        $this->assertSame($this->admin->id, $run->fresh()->summary['cleanup']['user_id']);
+        $this->expectException(ValidationException::class);
+        $this->processor->requestApply($this->admin, $run->fresh(), [$item->id]);
+    }
+
+    public function test_shared_sources_cannot_be_removed_until_other_runs_are_cleaned(): void
+    {
+        $one = $this->ready();
+        $two = $this->ready();
+        $cleanup = app(CatalogCleanup::class);
+        try {
+            $cleanup->clean($this->admin, $one, true);
+            $this->fail('Shared sources were not protected');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('többi futás', $exception->getMessage());
+        }
+        $cleanup->clean($this->admin, $two);
+        $cleanup->clean($this->admin, $one, true);
+        Storage::disk('local')->assertMissing($this->batch->pdf_path);
+        $this->get(route('admin.catalog-processing.pdf', $this->batch))->assertGone();
+        $this->expectException(ValidationException::class);
+        $this->processor->start($this->admin, $this->batch, 'metadata');
+    }
+
+    public function test_cleanup_rejects_active_batches_and_requires_apply_permission(): void
+    {
+        $run = $this->ready();
+        $pending = $this->processor->start($this->admin, $this->batch, 'metadata');
+        $cleanup = app(CatalogCleanup::class);
+        try {
+            $cleanup->clean($this->admin, $run);
+            $this->fail('An active batch was cleaned');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('háttérfeladat', $exception->getMessage());
+        }
+        $pending->update(['status' => 'failed']);
+        $reviewer = User::factory()->create();
+        $role = Role::findOrCreate('cleanup-reviewer', 'web');
+        $role->givePermissionTo('Process:Catalog');
+        $reviewer->assignRole($role);
+        $this->expectException(AuthorizationException::class);
+        $cleanup->clean($reviewer, $run);
+    }
+
+    public function test_cleanup_rejects_a_tampered_source_path_without_deleting_anything(): void
+    {
+        $run = $this->ready();
+        $artifact = $this->processor->artifact($run, 'keep.jpg');
+        File::put($artifact, 'keep');
+        $this->batch->update(['pdf_path' => 'catalog-processing/../../.env']);
+        $this->expectException(ValidationException::class);
+        try {
+            app(CatalogCleanup::class)->clean($this->admin, $run, true);
+        } finally {
+            $this->assertFileExists($artifact);
+        }
+    }
+
+    public function test_incomplete_cleanup_is_audited_and_cannot_leave_an_applicable_preview(): void
+    {
+        $run = $this->ready();
+        $item = $this->proposal($run);
+        $artifact = $this->processor->artifact($run, 'keep.jpg');
+        File::put($artifact, 'keep');
+        File::partialMock()->shouldReceive('deleteDirectory')->once()->with(dirname($artifact))->andReturnFalse();
+        $result = app(CatalogCleanup::class)->clean($this->admin, $run);
+        $this->assertFalse($result['complete']);
+        $this->assertFalse($run->fresh()->summary['cleanup']['complete']);
+        $this->expectException(ValidationException::class);
+        $this->processor->requestApply($this->admin, $run->fresh(), [$item->id]);
+    }
+
+    public function test_cleanup_confirmation_shows_scope_and_does_not_delete_until_confirmed(): void
+    {
+        $run = $this->ready();
+        $artifact = $this->processor->artifact($run, 'test.jpg');
+        File::put($artifact, 'private file');
+        $component = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->mountAction('cleanRun')->assertActionMounted('cleanRun');
+        $action = $component->instance()->getMountedAction();
+        $this->assertSame('Fájlok végleges törlése?', $action->getModalHeading());
+        $this->assertStringContainsString('runs/'.$run->id, $action->getModalContent()->render());
+        $this->assertStringContainsString('A törlés végleges', $action->getModalContent()->render());
+        $this->assertFileExists($artifact);
+        $component->callMountedAction()->assertHasNoErrors();
+        $this->assertFileDoesNotExist($artifact);
+        $this->assertTrue($run->fresh()->summary['cleanup']['complete']);
     }
 }

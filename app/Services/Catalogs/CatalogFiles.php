@@ -71,15 +71,22 @@ class CatalogFiles
                 for ($i = 0; $i < $archive->numFiles; $i++) {
                     $stat = $archive->statIndex($i);
                     $name = $stat['name'];
+                    if (preg_match('~(^/|^[a-z]:|(^|[/\\\\])\.\.([/\\\\]|$))~i', $name)) {
+                        throw ValidationException::withMessages(['archive' => 'Tiltott ZIP-útvonal: '.Str::limit($name, 150)]);
+                    }
                     if (str_ends_with($name, '/') || str_starts_with($name, '__MACOSX/') || basename($name) === '.DS_Store') {
                         continue;
                     }
                     $expanded += $stat['size'];
+                    if (in_array(strtolower(basename(str_replace('\\', '/', $name))), ['thumb.db', 'thumbs.db', 'desktop.ini'], true)
+                        && $expanded <= config('catalog-processing.max_total_bytes')) {
+                        continue;
+                    }
                     if ($expanded > config('catalog-processing.max_total_bytes')
                         || $stat['size'] > config('catalog-processing.max_upload_kb') * 1024
                         || ! preg_match('/\.(jpe?g|png|webp)$/iD', $name)
                         || preg_match('~(^/|^[a-z]:|(^|[/\\\\])\.\.([/\\\\]|$))~i', $name)) {
-                        throw ValidationException::withMessages(['archive' => 'Tiltott fájl vagy túl nagy ZIP-tartalom.']);
+                        throw ValidationException::withMessages(['archive' => 'Nem támogatott fájl vagy túl nagy ZIP-tartalom: '.Str::limit($name, 150)]);
                     }
                     $archive->getExternalAttributesIndex($i, $system, $attributes);
                     if ((($attributes >> 16) & 0170000) === 0120000) {

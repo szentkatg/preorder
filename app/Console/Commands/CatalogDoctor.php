@@ -41,9 +41,9 @@ class CatalogDoctor extends Command
                 }
                 usleep(500000);
             } while (microtime(true) < $deadline);
-            $ok = ($proof['ok'] ?? false) && ($proof['nonce'] ?? '') === $nonce && ($proof['uid'] ?? 0) > 0;
+            $ok = self::validWorkerProof($proof, $nonce);
             $ok ? $this->info('Non-root worker + synthetic PDF render OK; uid='.$proof['uid'])
-                : $this->error('No successful non-root worker acknowledgement; inspect the dedicated worker.');
+                : $this->error('No current-version non-root worker acknowledgement; restart and inspect the dedicated worker.');
         }
         try {
             $process = new Process([(string) config('catalog-processing.python'), base_path('infrastructure/catalog/process_catalog.py'), '--check']);
@@ -60,5 +60,11 @@ class CatalogDoctor extends Command
         $this->line('A worker külön indítandó: php artisan queue:work catalog_processing --queue=catalog-processing --timeout=1200 --tries=1');
 
         return $ok ? self::SUCCESS : self::FAILURE;
+    }
+
+    public static function validWorkerProof(?array $proof, string $nonce): bool
+    {
+        return ($proof['ok'] ?? false) && ($proof['nonce'] ?? '') === $nonce && ($proof['uid'] ?? 0) > 0
+            && ($proof['catalog_protocol'] ?? null) === 2 && ($proof['supports_validation'] ?? false) === true;
     }
 }

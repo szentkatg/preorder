@@ -43,9 +43,35 @@ class CatalogWorkerTest(unittest.TestCase):
     def test_metadata_normalizes_hyphens_preserves_order_and_reports_missing(self):
         result = worker.process(self.request)
         self.assertEqual(1, result["products"][0]["page"])
-        self.assertEqual(1, result["products"][0]["sort"])
-        self.assertEqual(2, result["products"][1]["sort"])
+        self.assertEqual(10, result["products"][0]["sort"])
+        self.assertEqual(20, result["products"][1]["sort"])
         self.assertIsNone(result["products"][2]["page"])
+
+    def test_same_page_and_cross_page_duplicate_codes_are_all_reported(self):
+        pdf = canvas.Canvas(str(self.root / "duplicates.pdf"), pagesize=(595, 842))
+        pdf.drawString(50, 790, 'B10024W27 EMIRO')
+        pdf.drawString(320, 790, 'B10024W27 DIFFERENT MODEL')
+        pdf.drawString(50, 700, 'B03028W27 OTHER')
+        pdf.drawString(50, 600, 'XB10024W27X not a match')
+        pdf.showPage()
+        pdf.drawString(50, 790, 'B10-024W27 REPEATED')
+        pdf.save()
+        self.request.update(operation='validation', pdf=str(self.root / 'duplicates.pdf'))
+        result = worker.process(self.request)
+        duplicate = result['duplicates'][0]
+        self.assertEqual('B10024W27', duplicate['model_code'])
+        self.assertEqual(3, duplicate['occurrences'])
+        self.assertEqual([1, 1, 2], [h['page'] for h in duplicate['hits']])
+        self.assertEqual(20, result['products'][1]['sort'])
+        self.assertTrue(result['warnings'])
+        self.assertEqual([], list((self.root / 'output').glob('*.jpg')))
+
+    def test_normalized_master_code_collisions_are_not_counted_as_extra_pdf_occurrences(self):
+        self.request['operation'] = 'validation'
+        self.request['products'].append({'id': 20, 'model_code': 'B10-024W27', 'name': 'Other model', 'colors': []})
+        duplicate = worker.process(self.request)['duplicates'][0]
+        self.assertEqual([1, 20], duplicate['product_ids'])
+        self.assertEqual(1, duplicate['occurrences'])
 
     def test_visual_matching_suggests_model_and_color_but_never_claims_certainty(self):
         self.request["operation"] = "photos"

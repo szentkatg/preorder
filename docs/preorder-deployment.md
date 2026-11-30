@@ -51,6 +51,12 @@ A szkript módosítása továbbra is kódellenőrzést igényel.
   és a könyvtárvédelem változatlanságának ellenőrzése, majd visszakapcsolás.
 - NAS-on tényleges Nginx/FPM belépőoldalak; teszten alkalmazásszintű belépőoldalak
   és a publikus könyvtárvédelem 401 válaszának ellenőrzése.
+- Telepítés előtt a várakozó/futó katalógusműveletek befejezését megvárjuk:
+  a telepítő aktív futás esetén maintenance nélkül leáll. Cache-újraépítés után
+  `queue:restart` jelzi a felügyelt workereknek az új kód betöltését. Az utóellenőrzés
+  már a jelenlegi protokollverziójú worker visszajelzését kéri, nem elég egy régi
+  folyamat sikeres PDF-renderelése. A katalógus-runtime ellenőrzése a későbbi
+  normál kódfrissítéseknél is automatikus; ehhez nem kell új migrációs kivétel.
 
 Az adatbázismigráció, függőség-, frontendforrás-, konténer-, CI- vagy
 környezetkonfiguráció-változás előtt a parancs megáll. Ezek külön ellenőrzött

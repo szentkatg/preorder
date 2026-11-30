@@ -2,7 +2,7 @@
     <style>
         .catalog-workbench{display:grid;gap:12px}.catalog-workbench label{font-size:13px}.catalog-workbench select,.catalog-workbench input:not([type=checkbox]){max-width:100%;border:1px solid #6b7280;border-radius:5px;padding:4px 8px;background:transparent}.catalog-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.catalog-box{border:1px solid #6b728060;border-radius:8px;padding:12px}.catalog-workbench table{width:100%;border-collapse:collapse;font-size:13px}.catalog-workbench td,.catalog-workbench th{border:1px solid #6b728050;padding:4px 7px;text-align:left;vertical-align:top}.catalog-workbench th{background:#6b728020}.catalog-thumb{width:96px;height:90px;object-fit:contain;background:white}.catalog-note{font-size:12px;opacity:.8}.catalog-warning{color:#dc2626}.catalog-edit{display:grid;grid-template-columns:170px minmax(150px,1fr);gap:8px;align-items:center}
     </style>
-    <div class="catalog-workbench" @if($run && in_array($run->status, ['queued', 'running', 'applying'])) wire:poll.4s @endif>
+    <div class="catalog-workbench" @if(($run && in_array($run->status, ['queued', 'running', 'applying'])) || ($validation && in_array($validation->status, ['queued','running']))) wire:poll.4s @endif>
         <details class="catalog-box" @if(!$batch) open @endif>
             <summary style="cursor:pointer;font-weight:600">Új PDF-verzió / új munkamenet feltöltése</summary>
             <form action="{{ route('admin.catalog-processing.upload') }}" method="POST" enctype="multipart/form-data" x-data="{count:0,busy:false}" x-on:submit="busy=true" style="display:grid;gap:10px;margin-top:12px">
@@ -35,15 +35,38 @@
                 </select>
             </label>
             @if($batch)
-                <a href="{{ route('admin.catalog-processing.pdf', $batch) }}" class="text-primary-600" target="_blank" rel="noopener">Feltöltött PDF letöltése</a>
+                @if($sourcesAvailable)<a href="{{ route('admin.catalog-processing.pdf', $batch) }}" class="text-primary-600" target="_blank" rel="noopener">Feltöltött PDF letöltése</a>@endif
                 <span class="catalog-note">{{ count($batch->images) }} termékfotó. A feldolgozás nem változtatja a termékek partneroldali láthatóságát.</span>
             @endif
         </div>
         @if($batch)
+            @if(!$sourcesAvailable)
+                <div class="catalog-box" role="status">A feltöltött forrásokat törölték. A napló megmaradt; új feldolgozáshoz töltsön fel új munkamenetet.</div>
+            @endif
+            @if($validation)
+                <div class="catalog-box" role="status" style="border-color:{{ ($validation->summary['duplicates'] ?? []) || $validation->status === 'failed' ? '#dc2626' : '#16a34a' }}">
+                    <strong>Feltöltött katalógus modellkód-ellenőrzése</strong>
+                    @if(in_array($validation->status, ['queued','running']))
+                        <p>Az ellenőrzés háttérben folyamatban van. Várja meg a befejezést.</p>
+                    @elseif($validation->status === 'failed')
+                        <p class="catalog-warning">Az ellenőrzés nem fejeződött be: {{ $validation->error }}</p>
+                    @elseif($validation->summary['duplicates'] ?? [])
+                        <p class="catalog-warning">Ismétlődő vagy ütköző modellkódot találtunk. Ellenőrizze, hogy nem több különböző modell kapta-e ugyanazt a kódot. A szándékos ismétlés is megjelenik itt.</p>
+                        <table><thead><tr><th>Modellkód</th><th>Törzsbeli modellnév</th><th>Előfordulások</th><th>PDF-oldalak</th></tr></thead><tbody>
+                            @foreach($validation->summary['duplicates'] as $duplicate)
+                                <tr><td>{{ $duplicate['model_code'] }}</td><td>{{ implode(', ', $duplicate['names']) }}</td><td>{{ $duplicate['occurrences'] }}</td><td>{{ implode(', ', array_unique(array_column($duplicate['hits'], 'page'))) }}</td></tr>
+                            @endforeach
+                        </tbody></table>
+                    @else
+                        <p>Az ellenőrzés elkészült. A katalógushoz tartozó {{ $validation->summary['checked_models'] ?? 0 }} törzsbeli modell kódjai között nem találtunk ismétlődést a PDF-ben.</p>
+                    @endif
+                    <p class="catalog-note">A vizsgálat a kiválasztott szezon, márka és rendelőlaptípus terméktörzsben szereplő modellkódjaira vonatkozik. Az ismeretlen kódokat nem ellenőrzi.</p>
+                </div>
+            @endif
             <div class="catalog-box">
                 <div class="catalog-toolbar">
                     @foreach($operations as $operation => $label)
-                        <x-filament::button color="gray" wire:click="start('{{ $operation }}')" wire:loading.attr="disabled" :disabled="$run && in_array($run->status, ['queued','running','applying'])">{{ $label }}</x-filament::button>
+                        <x-filament::button color="gray" wire:click="start('{{ $operation }}')" wire:loading.attr="disabled" :disabled="!$sourcesAvailable || ($run && in_array($run->status, ['queued','running','applying'])) || ($validation && in_array($validation->status,['queued','running']))">{{ $label }}</x-filament::button>
                     @endforeach
                     <label>Oldalkép DPI <select wire:model="dpi"><option value="150">150</option><option value="200">200</option><option value="300">300</option></select></label>
                 </div>
@@ -60,6 +83,16 @@
         @endif
         @if($run)
             @if($run->error)<div class="catalog-box catalog-warning" role="alert">{{ $run->error }}</div>@endif
+            @if(isset($run->summary['cleanup']))
+                <div class="catalog-box" role="status">{{ ($run->summary['cleanup']['complete'] ?? false) ? 'A futás munkafájljait törölték.' : 'A takarítás nem fejeződött be; újrapróbálható.' }} A napló és a közzétett fájlok megmaradtak. Ez az előnézet már nem alkalmazható.</div>
+            @endif
+            @if($run->status === 'applying')
+                <div class="catalog-box" role="status" style="border-color:#d97706"><strong>A módosítások mentése folyamatban van.</strong> Az adatokat csak a sikeres befejezésről szóló visszajelzés után ellenőrizze.</div>
+            @elseif(!$run->error && ($run->summary['last_application'] ?? null))
+                <div class="catalog-box" role="status" style="border-color:#16a34a;color:#16a34a"><strong>A legutóbbi mentés sikeresen befejeződött. {{ $run->summary['last_application']['count'] }} tétel adatai frissültek, most már ellenőrizhetők.</strong>
+                    @if($run->summary['last_application']['remaining'])<p>Még {{ $run->summary['last_application']['remaining'] }} alkalmazható javaslat maradt; ezek külön is kijelölhetők.</p>@endif
+                </div>
+            @endif
             @if(in_array($run->status,['queued','running','applying']))
                 <p>A háttérfeladat futására várunk. Ha ez nem változik, ellenőrizni kell a <code>catalog-processing</code> workert. Ezt az oldalt közben elhagyhatja.</p>
             @endif
@@ -68,14 +101,20 @@
             @endif
             <div class="catalog-toolbar">
                 <label>Állapot <select wire:model.live="stateFilter"><option value="">Minden állapot</option>@foreach(['proposed','review','missing','unchanged','blocked','diagnostic','applied','rolled_back'] as $state)<option value="{{ $state }}">{{ static::stateLabel($state) }}</option>@endforeach</select></label>
-                @if($run->status === 'ready')
+                @if($this->reviewable($run) && $run->operation !== 'validation')
                     <x-filament::button color="gray" wire:click="selectAll">Minden szűrt javaslat kijelölése</x-filament::button>
                     <x-filament::button color="gray" wire:click="clearSelection">Kijelölés visszavonása</x-filament::button>
                     <span>{{ count($selected) }} kijelölve</span>
                     @if(auth('web')->user()?->can('Apply:Catalog')){{ $this->applyAction }}@endif
                 @endif
-                @if($run->status === 'applied' && auth('web')->user()?->can('Apply:Catalog')){{ $this->rollbackAction }}@endif
-                @if($run->operation === 'photos' && $run->status === 'applied')
+                @if(auth('web')->user()?->can('Apply:Catalog'))
+                    @if(in_array($run->status, ['ready','applied']) && $run->items()->where('state','applied')->exists()){{ $this->rollbackAction }}@endif
+                    @if(!in_array($run->status, ['queued','running','applying']))
+                        {{ $this->cleanRunAction }}
+                        @if(isset($run->summary['cleanup']) && $sourcesAvailable){{ $this->cleanSourcesAction }}@endif
+                    @endif
+                @endif
+                @if($run->operation === 'photos' && in_array($run->status, ['ready','applied']) && $run->items()->where('state','applied')->exists())
                     <a href="{{ route('admin.catalog-processing.photos', $run) }}" class="text-primary-600">Átnevezett fotók letöltése ZIP-ben</a>
                 @endif
             </div>
@@ -84,11 +123,17 @@
                     <table><thead><tr><th style="width:30px">Kijelölés</th><th>Termék / forrás</th><th>Jelenlegi érték / fotó</th><th>Javaslat / katalógusbeli fotó</th><th>Állapot, ellenőrzés</th><th>Művelet</th></tr></thead><tbody>
                         @forelse($items as $item)
                             <tr wire:key="catalog-item-{{ $item->id }}">
-                                <td>@if($run->status === 'ready' && in_array($item->state,['proposed','review']))<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
+                                <td>@if($this->reviewable($run) && in_array($item->state,['proposed','review']))<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
                                 <td>{{ $item->label }}</td>
                                 <td>
                                     @if($item->kind === 'photos')
-                                        <a href="{{ route('admin.catalog-processing.image',[$item,'variant'=>'original']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ route('admin.catalog-processing.image',$item) }}" alt="Feltöltött termékfotó"></a>
+                                        @if(isset($run->summary['cleanup']))
+                                            <span class="catalog-note">Az előnézeti képet törölték.</span>
+                                        @else
+                                            <a href="{{ route('admin.catalog-processing.image',[$item,'variant'=>'original']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ route('admin.catalog-processing.image',$item) }}" alt="Feltöltött termékfotó"></a>
+                                        @endif
+                                    @elseif($item->kind === 'validation')
+                                        {{ implode(', ', $item->evidence['names'] ?? []) }}
                                     @elseif($item->kind === 'metadata')
                                         Oldal: {{ $item->before['catalog_page'] ?? '—' }}; sorrend: {{ $item->before['catalog_sort'] ?? '—' }}
                                     @elseif($item->kind === 'pages')
@@ -100,17 +145,19 @@
                                 <td>
                                     @if($item->kind === 'photos')
                                         <strong>{{ $item->proposal['filename'] ?? 'Nincs párosítás' }}</strong><br>
-                                        @if($item->evidence['candidates'][0]['file'] ?? null)
+                                        @if(!isset($run->summary['cleanup']) && ($item->evidence['candidates'][0]['file'] ?? null))
                                             <a href="{{ route('admin.catalog-processing.image',[$item,'variant'=>'match']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ route('admin.catalog-processing.image',[$item,'variant'=>'match']) }}" alt="Katalógusbeli fotójavaslat"></a>
                                             <span class="catalog-note">PDF-oldal: {{ $item->evidence['candidates'][0]['page'] }}</span>
                                             <details class="catalog-note"><summary>További képi javaslatok</summary>@foreach($item->evidence['candidates'] as $candidate)<p>{{ $candidate['label'] ?? '' }} – {{ $candidate['score'] }} / 100; PDF: {{ $candidate['page'] }}. oldal</p>@endforeach</details>
                                         @endif
+                                    @elseif($item->kind === 'validation')
+                                        Előfordulás: {{ $item->evidence['occurrences'] }}; PDF-oldalak: {{ implode(', ', array_unique(array_column($item->evidence['hits'], 'page'))) }}
                                     @elseif($item->kind === 'metadata')
                                         Oldal: {{ $item->proposal['catalog_page'] ?? '—' }}; sorrend: {{ $item->proposal['catalog_sort'] ?? '—' }}
                                         @if($item->evidence['hits'])<p class="catalog-note">PDF-oldalak: {{ implode(', ', array_unique(array_column($item->evidence['hits'],'page'))) }}</p>@endif
                                     @elseif($item->kind === 'pages')
                                         {{ $item->proposal['page_count'] }} JPG, {{ $item->evidence['dpi'] }} DPI
-                                        <details><summary>Oldalképek ellenőrzése</summary><div class="catalog-toolbar">@foreach($item->evidence['pages'] as $page)<a href="{{ route('admin.catalog-processing.image',[$item,'page'=>$page['page']]) }}" target="_blank" rel="noopener">{{ $page['page'] }}. oldal</a>@endforeach</div></details>
+                                        @if(!isset($run->summary['cleanup']))<details><summary>Oldalképek ellenőrzése</summary><div class="catalog-toolbar">@foreach($item->evidence['pages'] as $page)<a href="{{ route('admin.catalog-processing.image',[$item,'page'=>$page['page']]) }}" target="_blank" rel="noopener">{{ $page['page'] }}. oldal</a>@endforeach</div></details>@endif
                                     @else
                                         {{ $item->proposal['image_url'] ?? 'Nincs automatikus módosítás' }}
                                     @endif
@@ -120,16 +167,16 @@
                                     @if($item->kind === 'photos')<p class="catalog-note">{{ ($item->evidence['method'] ?? '') === 'filename' ? 'Strukturált fájlnév alapján' : 'Képi hasonlósági javaslat' }}. {{ $item->evidence['score'] ?? '—' }} / 100</p>@endif
                                     @if($item->evidence['note'] ?? null)<p class="catalog-note">{{ $item->evidence['note'] }}</p>@endif
                                 </td>
-                                <td>@if($run->status === 'ready' && in_array($item->kind,['metadata','photos']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif</td>
+                                <td>@if($this->reviewable($run) && in_array($item->kind,['metadata','photos']) && !in_array($item->state,['applied','rolled_back']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif</td>
                             </tr>
                         @empty<tr><td colspan="6">Nincs megjeleníthető tétel.</td></tr>@endforelse
                     </tbody></table>
                 </div>
-                {{ $items->links() }}
+                <x-filament::pagination :paginator="$items" />
             @endif
         @endif
     </div>
-    <x-filament::modal id="catalog-proposal-edit" wire:model="isEditing" width="2xl">
+    <x-filament::modal id="catalog-proposal-edit" width="2xl" x-on:modal-closed.window="if ($event.detail.id === 'catalog-proposal-edit' && $wire.isEditing) $wire.closeEditor()">
         <x-slot name="heading">Javaslat javítása</x-slot>
         <form wire:submit="saveItem" class="catalog-workbench">
             @if($run?->operation === 'metadata')
@@ -141,7 +188,7 @@
                     <label for="proposal-ordinal">Képsorszám</label><input id="proposal-ordinal" type="number" min="0" max="999" wire:model="edit.ordinal" required>
                 </div><p class="catalog-note">0 = elsődleges kép, utótag nélkül. 1, 2… = további képek. Az új fájlnevet a rendszer képezi.</p>
             @endif
-            <div class="catalog-toolbar"><x-filament::button type="submit">Javaslat mentése</x-filament::button><x-filament::button color="gray" wire:click="$set('isEditing',false)">Mégsem</x-filament::button></div>
+            <div class="catalog-toolbar"><x-filament::button type="submit">Javaslat mentése</x-filament::button><x-filament::button type="button" color="gray" wire:click="closeEditor">Mégsem</x-filament::button></div>
         </form>
     </x-filament::modal>
 </x-filament-panels::page>

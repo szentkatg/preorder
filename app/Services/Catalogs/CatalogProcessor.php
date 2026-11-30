@@ -24,6 +24,7 @@ use Symfony\Component\Process\Process;
 class CatalogProcessor
 {
     public const OPERATIONS = [
+        'validation' => '0. Modellkódok ismétlődésének ellenőrzése',
         'photos' => '1. Termékfotók párosítása és átnevezése',
         'metadata' => '2. Katalógusoldalak és terméksorrend ellenőrzése',
         'pages' => '3. Oldalankénti JPG-k készítése',
@@ -83,6 +84,9 @@ class CatalogProcessor
     public function start(User $user, CatalogProcessingBatch $batch, string $operation, int $dpi = 300): CatalogProcessingRun
     {
         $this->authorize($user);
+        if (! is_file($this->files->path($batch->pdf_path))) {
+            $this->invalid('A munkamenet forrásfájljait már törölték. Töltsön fel új munkamenetet.');
+        }
         if (! isset(self::OPERATIONS[$operation]) || ! in_array($dpi, [150, 200, 300], true)) {
             $this->invalid('Érvénytelen feldolgozási művelet vagy felbontás.');
         }
@@ -92,6 +96,9 @@ class CatalogProcessor
         $this->assertContext($batch);
         $run = DB::transaction(function () use ($batch, $operation, $dpi, $user) {
             CatalogProcessingBatch::whereKey($batch->id)->lockForUpdate()->firstOrFail();
+            if (! is_file($this->files->path($batch->pdf_path))) {
+                $this->invalid('A forrásfájlokat törölték. Töltsön fel új munkamenetet.');
+            }
             if ($batch->runs()->whereIn('status', ['queued', 'running', 'applying'])->exists()) {
                 $this->invalid('Ebben a munkamenetben már folyamatban van egy művelet.');
             }
@@ -125,7 +132,7 @@ class CatalogProcessor
                     'output' => $directory, 'dpi' => $run->settings['dpi'],
                     'max_pages' => config('catalog-processing.max_pages'), 'max_pixels' => config('catalog-processing.max_pixels'),
                     'max_output_bytes' => config('catalog-processing.max_output_bytes'),
-                    'products' => $products->map(fn ($p) => ['id' => $p->id, 'model_code' => $p->model_code,
+                    'products' => $products->map(fn ($p) => ['id' => $p->id, 'model_code' => $p->model_code, 'name' => $p->name_hu,
                         'colors' => $p->colors->map(fn ($c) => ['id' => $c->id, 'name' => $c->name_hu])->all()])->all(),
                     'images' => collect($batch->images)->map(fn ($i) => array_replace($i, ['path' => $this->files->path($i['path'])]))->all()];
                 file_put_contents($directory.'/request.json', json_encode($request, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
@@ -138,6 +145,7 @@ class CatalogProcessor
                 }
                 $result = json_decode(file_get_contents($directory.'/result.json'), true, 128, JSON_THROW_ON_ERROR);
                 match ($run->operation) {
+                    'validation' => $this->validationProposals($run, $result),
                     'metadata' => $this->metadataProposals($run, $result, $products),
                     'photos' => $this->photoProposals($run, $result, $products),
                     'pages' => $this->pageProposal($run, $result),
@@ -145,11 +153,20 @@ class CatalogProcessor
             }
             $run->update(['status' => 'ready', 'finished_at' => now(), 'summary' => [
                 'total' => $run->items()->count(), 'page_count' => $result['page_count'] ?? null,
+                'duplicates' => $result['duplicates'] ?? [], 'checked_models' => $products->count(),
                 'warnings' => array_slice($result['warnings'] ?? [], 0, 100)]]);
         } catch (\Throwable $exception) {
             $run->items()->delete();
             $run->update(['status' => 'failed', 'finished_at' => now(), 'error' => $this->safeError($exception)]);
             report($exception);
+        }
+    }
+
+    private function validationProposals(CatalogProcessingRun $run, array $result): void
+    {
+        foreach ($result['duplicates'] ?? [] as $row) {
+            $run->items()->create(['kind' => 'validation', 'label' => $row['model_code'], 'state' => 'diagnostic',
+                'before' => [], 'proposal' => [], 'evidence' => $row]);
         }
     }
 
@@ -161,15 +178,14 @@ class CatalogProcessor
             if (! $product) {
                 continue;
             }
-            $pages = array_unique(array_column($row['hits'], 'page'));
             $page = $row['page'] === null ? null : $row['page'] - $run->batch->context['page_offset'];
             $proposal = ['catalog_page' => $page, 'catalog_sort' => $row['sort']];
             $before = $this->productValues($product);
-            $state = $page === null ? 'missing' : (count($pages) > 1 || $page <= 0 ? 'review' : ($before == $proposal ? 'unchanged' : 'proposed'));
+            $state = $page === null ? 'missing' : (count($row['hits']) > 1 || $page <= 0 ? 'review' : ($before == $proposal ? 'unchanged' : 'proposed'));
             $run->items()->create(['kind' => 'metadata', 'product_id' => $product->id,
                 'label' => $product->model_code.' – '.$product->name_hu, 'state' => $state,
                 'before' => $before, 'proposal' => $proposal, 'evidence' => ['hits' => $row['hits'],
-                    'note' => 'A sorrend oldalonként fentről lefelé, balról jobbra értelmezett javaslat. Több előfordulásnál ellenőrzés szükséges.']]);
+                    'note' => 'A sorrend oldalonként fentről lefelé, balról jobbra értelmezett javaslat, 10-es lépésekkel. Több előfordulásnál ellenőrzés szükséges.']]);
         }
     }
 
@@ -215,8 +231,8 @@ class CatalogProcessor
     {
         $checker = app(CatalogImageUrlChecker::class);
         // Published photo packages survive later PDF-only batches. Latest accepted package wins per slot.
-        $photos = CatalogProcessingItem::where('kind', 'photos')->whereNotNull('applied')->whereIn('product_id', $productIds)
-            ->whereHas('run', fn ($q) => $q->where('status', 'applied'))
+        $photos = CatalogProcessingItem::where('kind', 'photos')->where('state', 'applied')->whereNotNull('applied')->whereIn('product_id', $productIds)
+            ->whereHas('run', fn ($q) => $q->whereIn('status', ['ready', 'applied']))
             ->orderByDesc('id')->get()->unique(fn ($i) => $i->product_id.':'.$i->color_id.':'.$i->proposal['ordinal']);
         $slots = [];
         foreach ($photos as $photo) {
@@ -254,6 +270,9 @@ class CatalogProcessor
         DB::transaction(function () use ($item, $data, $user) {
             $run = CatalogProcessingRun::whereKey($item->run_id)->lockForUpdate()->firstOrFail();
             $this->assertReady($run);
+            if (in_array($item->state, ['applied', 'rolled_back'], true)) {
+                $this->invalid('Már alkalmazott javaslat nem szerkeszthető.');
+            }
             $this->assertContext($run->batch);
             $evidence = $item->evidence;
             $evidence['edits'] = array_slice(array_merge($evidence['edits'] ?? [], [[
@@ -288,6 +307,10 @@ class CatalogProcessor
     {
         $this->authorize($user, true);
         DB::transaction(function () use ($run, $ids, $user) {
+            CatalogProcessingBatch::whereKey($run->batch_id)->lockForUpdate()->firstOrFail();
+            if ($run->batch->runs()->whereIn('status', ['queued', 'running', 'applying'])->exists()) {
+                $this->invalid('Ebben a munkamenetben már folyamatban van egy művelet.');
+            }
             $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
             $this->assertReady($run);
             $ids = array_values(array_unique(array_map('intval', $ids)));
@@ -381,7 +404,12 @@ class CatalogProcessor
                         $item->update(['applied' => $this->imageValues($image), 'state' => 'applied']);
                     }
                 }
-                $run->update(['status' => 'applied', 'applied_at' => now(), 'error' => null]);
+                $remaining = $run->items()->whereIn('state', ['proposed', 'review'])->count();
+                $summary = $run->summary ?? [];
+                $summary['last_application'] = ['at' => now()->toIso8601String(), 'user_id' => $user->id,
+                    'count' => $items->count(), 'remaining' => $remaining, 'ids' => $items->pluck('id')->all()];
+                $summary['applications'][] = $summary['last_application'];
+                $run->update(['status' => $remaining ? 'ready' : 'applied', 'applied_at' => now(), 'error' => null, 'summary' => $summary]);
             }, 1);
         } catch (\Throwable $exception) {
             $run->refresh()->update(['status' => 'ready', 'error' => $this->safeError($exception)]);
@@ -395,7 +423,7 @@ class CatalogProcessor
         DB::transaction(function () use ($run, $user) {
             $catalog = Catalog::whereKey($run->batch->catalog_id)->lockForUpdate()->firstOrFail();
             $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
-            if ($run->status !== 'applied') {
+            if (! in_array($run->status, ['ready', 'applied'], true) || ! $run->items()->where('state', 'applied')->exists()) {
                 $this->invalid('Ez a futás nem vonható vissza.');
             }
             foreach ($run->items()->where('state', 'applied')->orderByDesc('id')->lockForUpdate()->get() as $item) {
@@ -493,7 +521,7 @@ class CatalogProcessor
 
     private function assertReady(CatalogProcessingRun $run): void
     {
-        if ($run->status !== 'ready') {
+        if (! in_array($run->status, ['ready', 'applied'], true) || isset($run->summary['cleanup'])) {
             $this->invalid('Csak elkészült, még nem alkalmazott előnézet módosítható.');
         }
     }

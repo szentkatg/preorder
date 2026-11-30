@@ -298,6 +298,8 @@ try {
         $catalogCapabilities['venv_ensurepip'] = $python !== '' && syncRead([$python, '-c', 'import importlib.util; print(importlib.util.find_spec("ensurepip") is not None)'], $root) === 'True';
         $resume = is_file($audit.'/before.json') ? json_decode(file_get_contents($audit.'/before.json'), true, flags: JSON_THROW_ON_ERROR) : null;
         echo json_encode(['status' => 'checked', 'environment' => $target, 'head' => $head, 'database' => $database,
+            'catalog_active_runs' => in_array('catalog_processing_runs', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true)
+                ? (int) $db->query("SELECT COUNT(*) FROM catalog_processing_runs WHERE status IN ('queued','running','applying')")->fetchColumn() : 0,
             'maintenance' => $app->isDownForMaintenance(), 'pending_migrations' => $pending, 'dump_available' => is_executable('/usr/bin/mariadb-dump'),
             'resume_baseline' => $resume['head'] ?? null, 'verified' => is_file($audit.'/verified.json'), 'catalog_capabilities' => $catalogCapabilities], JSON_THROW_ON_ERROR).PHP_EOL;
 
@@ -322,7 +324,7 @@ try {
             syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name='View:OrderStatusHistory' AND guard_name='web'")->fetchColumn() === 1, 'Audit permission missing');
             $checks[] = ['audit_schema_and_permission' => true];
         }
-        if ($prepareCatalog) {
+        if ($prepareCatalog || is_file($root.'/config/catalog-processing.php')) {
             catalogRuntimeCheck($root);
             syncRead([$php, 'artisan', 'catalog:doctor', '--queue-probe', '--wait=80'], $root);
             $checks[] = ['catalog_runtime_and_non_root_worker' => true];
@@ -371,6 +373,10 @@ try {
     if ($mode === 'backup') {
         syncGuard($head === $baseline && ! $app->isDownForMaintenance(), 'Server changed or already in maintenance');
         syncGuard(! file_exists($audit) && is_executable('/usr/bin/mariadb-dump'), 'Audit already exists or dump executable missing');
+        if (in_array('catalog_processing_runs', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true)) {
+            syncGuard((int) $db->query("SELECT COUNT(*) FROM catalog_processing_runs WHERE status IN ('queued','running','applying')")->fetchColumn() === 0,
+                'Wait for active catalogue jobs to finish before deploying');
+        }
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
@@ -468,6 +474,11 @@ try {
             syncRun([$php, 'artisan', 'filament:optimize-clear', '--no-interaction'], 'filament-clear', $root, $audit);
         }
         syncRun([$php, 'artisan', 'optimize', '--no-interaction'], 'optimize', $root, $audit);
+        if (is_file($root.'/config/catalog-processing.php')) {
+            // Supervised workers exit gracefully after the maintenance window,
+            // then restart with the new PHP classes. Never kill an active job.
+            syncRun([$php, 'artisan', 'queue:restart', '--no-interaction'], 'queue-restart', $root, $audit);
+        }
         syncWrite($audit.'/installed.json', json_encode(['commit' => $expected], JSON_THROW_ON_ERROR));
         echo json_encode(['status' => 'installed', 'environment' => $target, 'head' => $expected], JSON_THROW_ON_ERROR).PHP_EOL;
 

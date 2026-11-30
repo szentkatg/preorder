@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Services\Catalogs\CatalogProcessor;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Symfony\Component\Process\Process;
@@ -41,7 +42,8 @@ class CatalogWorkerProbe implements ShouldQueue
             if (! ($python['ok'] ?? false)) {
                 throw new \RuntimeException('Python render failed');
             }
-            $result += ['uid' => $uid, 'python' => $python];
+            $result += ['uid' => $uid, 'python' => $python, 'catalog_protocol' => 2,
+                'supports_validation' => array_key_exists('validation', CatalogProcessor::OPERATIONS)];
             $result['ok'] = true;
         } catch (\Throwable $error) {
             $result['error'] = get_class($error);

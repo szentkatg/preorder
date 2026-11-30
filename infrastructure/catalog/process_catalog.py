@@ -40,17 +40,20 @@ def distance(first, second):
 
 def locate(textpage, expression, text):
     result = []
-    for match in expression.finditer(text):
-        finder = textpage.search(match.group(), match_case=False)
-        hit = finder.get_next()
-        if hit:
-            start, count = hit
-            boxes = [textpage.get_charbox(start), textpage.get_charbox(start + count - 1)]
-            box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
-                   max(b[2] for b in boxes), max(b[3] for b in boxes)]
-            if box not in result:
-                result.append(box)
-        finder.close()
+    # A fresh search for every identical literal used to return only its first
+    # occurrence. Enumerate all physical occurrences, including same-page repeats.
+    for literal in dict.fromkeys(m.group().upper() for m in expression.finditer(text)):
+        finder = textpage.search(literal, match_case=False, match_whole_word=True)
+        try:
+            while (hit := finder.get_next()) is not None:
+                start, count = hit
+                boxes = [textpage.get_charbox(start), textpage.get_charbox(start + count - 1)]
+                box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                       max(b[2] for b in boxes), max(b[3] for b in boxes)]
+                if box not in result:
+                    result.append(box)
+        finally:
+            finder.close()
     return result
 
 
@@ -192,15 +195,34 @@ def process_document(request, doc):
             page.close()
     if operation == "pages":
         return {"pages": pages, "page_count": len(doc), "warnings": []}
+    # Leave room for manual insertion; repeated mentions do not consume ranks.
+    ranks = {product_id: (i + 1) * 10 for i, product_id in
+             enumerate(dict.fromkeys(h['product_id'] for h in hits))}
     results = []
     for position, product in enumerate(products):
         found = [h for h in hits if h["product_id"] == product["id"]]
         first = found[0] if found else None
         results.append({"product_id": product["id"], "hits": found,
                         "page": first["page"] if first else None,
-                        "sort": next((i + 1 for i, h in enumerate(hits) if h["product_id"] == product["id"]), None)})
-    if operation == "metadata":
-        return {"products": results, "page_count": len(doc), "warnings": warnings_out}
+                        "sort": ranks.get(product['id'])})
+    groups = {}
+    for product in products:
+        key = normalized(product['model_code'])
+        if key:
+            groups.setdefault(key, []).append(product)
+    duplicates = []
+    for key, models in groups.items():
+        found = [h for h in hits if h['product_id'] in {p['id'] for p in models}]
+        physical = {(h['page'], tuple(h['box'])): {'page': h['page'], 'box': h['box']} for h in found}
+        if len(physical) > 1 or len(models) > 1:
+            duplicates.append({'model_code': key, 'product_ids': [p['id'] for p in models],
+                               'names': [p.get('name', p['model_code']) for p in models],
+                               'occurrences': len(physical), 'hits': list(physical.values())})
+            warnings_out.append(f"Ismétlődő/ütköző modellkód: {key}; PDF-oldalak: " +
+                                ', '.join(str(n) for n in sorted({h['page'] for h in found})) +
+                                f"; előfordulás: {len(physical)}. Ellenőrizze, nem több modell kapta-e ugyanazt a kódot.")
+    if operation in ("metadata", "validation"):
+        return {"products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out}
     photos = []
     for source in request.get("images", []):
         check_output(destination, request)
@@ -234,7 +256,7 @@ def process_document(request, doc):
             candidates = [c for c in candidates if c['product_id'] == best['product_id'] and c['color_id'] == best['color_id']]
         photos.append({"source": source["key"], "publish_file": publish_file, "preview_file": preview_file, "best": best, "candidates": candidates[:3],
                        "method": "filename" if len(exact) == 1 else "visual_review"})
-    return {"photos": photos, "products": results, "page_count": len(doc), "warnings": warnings_out}
+    return {"photos": photos, "products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out}
 
 
 def main():

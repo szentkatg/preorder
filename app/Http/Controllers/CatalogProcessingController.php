@@ -31,6 +31,7 @@ class CatalogProcessingController extends Controller
         }
         $batch = $processor->createBatch($request->user('web'), Catalog::findOrFail($data['catalog_id']),
             $request->file('pdf'), $request->file('photos', []), $request->file('archive'));
+        $processor->start($request->user('web'), $batch, 'validation');
 
         return redirect(CatalogProcessing::getUrl(['batch' => $batch->id], panel: 'admin'));
     }
@@ -38,6 +39,7 @@ class CatalogProcessingController extends Controller
     public function pdf(Request $request, CatalogProcessingBatch $batch, CatalogFiles $files, CatalogProcessor $processor)
     {
         $processor->authorize($request->user('web'));
+        abort_unless(is_file($files->path($batch->pdf_path)), 410, 'A feltöltött forrásfájlt törölték.');
 
         return response()->download($files->path($batch->pdf_path), 'katalogus-'.$batch->id.'.pdf', ['Cache-Control' => 'private, no-store']);
     }
@@ -73,7 +75,8 @@ class CatalogProcessingController extends Controller
     public function photos(Request $request, CatalogProcessingRun $run, CatalogProcessor $processor, CatalogFiles $files)
     {
         $processor->authorize($request->user('web'));
-        abort_unless($run->operation === 'photos' && $run->status === 'applied', 404);
+        abort_unless($run->operation === 'photos' && in_array($run->status, ['ready', 'applied'], true)
+            && $run->items()->where('state', 'applied')->exists(), 404);
         $path = $files->runDirectory($run->id).'/renamed-'.Str::uuid().'.zip';
         $zip = new ZipArchive;
         abort_unless($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true, 500);

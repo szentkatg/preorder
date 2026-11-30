@@ -5,6 +5,8 @@ namespace App\Filament\Pages;
 use App\Models\Catalog;
 use App\Models\CatalogProcessingBatch;
 use App\Models\CatalogProcessingRun;
+use App\Services\Catalogs\CatalogCleanup;
+use App\Services\Catalogs\CatalogFiles;
 use App\Services\Catalogs\CatalogProcessor;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
@@ -115,12 +117,13 @@ class CatalogProcessing extends Page
     public function editItem(int $id): void
     {
         $run = $this->run();
-        abort_unless($run->status === 'ready', 409);
+        abort_unless($this->reviewable($run), 409);
         $item = $run->items()->findOrFail($id);
-        abort_unless(in_array($item->kind, ['photos', 'metadata'], true), 422);
+        abort_unless(in_array($item->kind, ['photos', 'metadata'], true) && ! in_array($item->state, ['applied', 'rolled_back'], true), 422);
         $this->editingId = $id;
         $this->edit = $item->proposal;
         $this->isEditing = true;
+        $this->dispatch('open-modal', id: 'catalog-proposal-edit');
     }
 
     public function saveItem(): void
@@ -129,31 +132,73 @@ class CatalogProcessing extends Page
         app(CatalogProcessor::class)->editItem(auth('web')->user(), $item, $this->edit);
         $this->isEditing = false;
         $this->editingId = null;
+        $this->dispatch('close-modal', id: 'catalog-proposal-edit');
         Notification::make()->success()->title('Javaslat mentve – a törzs még nem változott')->send();
+    }
+
+    public function closeEditor(): void
+    {
+        $this->isEditing = false;
+        $this->editingId = null;
+        $this->dispatch('close-modal', id: 'catalog-proposal-edit');
+    }
+
+    public function reviewable(CatalogProcessingRun $run): bool
+    {
+        return in_array($run->status, ['ready', 'applied'], true) && ! isset($run->summary['cleanup']);
     }
 
     public function applyAction(): Action
     {
         return Action::make('apply')->label('Kijelölt változások alkalmazása')->color('success')
             ->visible(fn () => auth('web')->user()?->can('Apply:Catalog'))
-            ->disabled(fn () => ! $this->selected || ! $this->runId || $this->run()->status !== 'ready')
+            ->disabled(fn () => ! $this->selected || ! $this->runId || ! $this->reviewable($this->run()))
             ->requiresConfirmation()->modalHeading('Alkalmazzuk a kijelölt változásokat?')
             ->modalDescription('Csak a kijelölt javaslatok érvényesülnek. A fotóátnevezés nem írja át a képhivatkozásokat; ahhoz a 4. műveletet is el kell végezni. A partneroldali láthatóság nem változik.')
             ->action(function (): void {
                 app(CatalogProcessor::class)->requestApply(auth('web')->user(), $this->run(), $this->selected);
                 $this->selected = [];
-                Notification::make()->success()->title('Alkalmazás háttérben elindítva')->send();
+                Notification::make()->warning()->title('A módosítások mentése folyamatban van')
+                    ->body('Az adatokat a sikeres befejezésről szóló visszajelzés után ellenőrizze.')->send();
             });
     }
 
     public function rollbackAction(): Action
     {
         return Action::make('rollback')->label('Futás visszavonása')->color('danger')
-            ->visible(fn () => auth('web')->user()?->can('Apply:Catalog') && $this->runId && $this->run()->status === 'applied')
+            ->visible(fn () => auth('web')->user()?->can('Apply:Catalog') && $this->runId
+                && in_array($this->run()->status, ['ready', 'applied'], true) && $this->run()->items()->where('state', 'applied')->exists())
             ->requiresConfirmation()->modalDescription('Csak akkor állítjuk vissza a régi értékeket, ha azóta nem változtak. A verziózott fájlok megmaradnak.')
             ->action(function (): void {
                 app(CatalogProcessor::class)->rollback(auth('web')->user(), $this->run());
                 Notification::make()->success()->title('A futás módosításai visszaállítva')->send();
+            });
+    }
+
+    public function cleanRunAction(): Action
+    {
+        return $this->cleanupAction('cleanRun', false);
+    }
+
+    public function cleanSourcesAction(): Action
+    {
+        return $this->cleanupAction('cleanSources', true);
+    }
+
+    private function cleanupAction(string $name, bool $sources): Action
+    {
+        return Action::make($name)->label($sources ? 'Feltöltött forrásfájlok törlése' : 'Futás munkafájljainak törlése')
+            ->color('danger')->visible(fn () => auth('web')->user()?->can('Apply:Catalog') && $this->runId
+                && ! in_array($this->run()->status, ['queued', 'running', 'applying'], true)
+                && (! $sources || isset($this->run()->summary['cleanup'])))
+            ->requiresConfirmation()->modalHeading('Fájlok végleges törlése?')->modalSubmitActionLabel('Fájlok törlése')
+            ->modalContent(fn () => view('filament.catalogs.cleanup', ['plan' => app(CatalogCleanup::class)->preview(auth('web')->user(), $this->run(), $sources)]))
+            ->action(function () use ($sources): void {
+                $result = app(CatalogCleanup::class)->clean(auth('web')->user(), $this->run(), $sources);
+                $this->selected = [];
+                Notification::make()->title($result['complete'] ? 'Munkafájlok törölve' : 'A takarítás nem fejeződött be')
+                    ->body('A napló és a publikus képek/katalógusok megmaradtak.')
+                    ->color($result['complete'] ? 'success' : 'danger')->send();
             });
     }
 
@@ -165,8 +210,10 @@ class CatalogProcessing extends Page
         $run = $this->runId ? $this->run() : null;
         $items = $run?->items()->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))->orderBy('id')->paginate(50);
         $products = $this->isEditing && $batch ? app(CatalogProcessor::class)->products($batch)->with('colors')->orderBy('model_code')->get() : collect();
+        $validation = $batch?->runs()->where('operation', 'validation')->latest('id')->first();
+        $sourcesAvailable = $batch && is_file(app(CatalogFiles::class)->path($batch->pdf_path));
 
-        return compact('batch', 'runs', 'run', 'items', 'products') + [
+        return compact('batch', 'runs', 'run', 'items', 'products', 'validation', 'sourcesAvailable') + [
             'batches' => CatalogProcessingBatch::with('catalog')->latest('id')->limit(100)->get(),
             'catalogs' => Catalog::with(['season', 'brand', 'orderSheetType'])->orderByDesc('id')->get(),
             'operations' => CatalogProcessor::OPERATIONS,
