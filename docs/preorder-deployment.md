@@ -57,6 +57,36 @@ környezetkonfiguráció-változás előtt a parancs megáll. Ezek külön ellen
 előkészítést igényelnek; a script nem futtat önállóan migrációt vagy Composert.
 Különleges kiadáshoz sem használunk automatikusan új nevű ideiglenes telepítőt.
 
+### Katalógusfeldolgozás első telepítése
+
+Külön, SHA256-tal rögzített kivétel: `2026_11_30_100000_create_catalog_processing_tables.php`.
+Nem általános migráció- vagy shellengedély. Az éles továbbra sem célpont.
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode PrepareCatalog -PrepareCatalogProcessing
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode Deploy -Publish -PrepareCatalogProcessing
+```
+
+Előfeltétel a NAS-on külön létrehozott `www-data` worker-konténer; Synology-n
+a NanoCPUs/CFS hiba miatt nem használunk CPU-kvótát (`--cpus=0`). A konténer
+kezdetben privát ready-jelzőre vár. A PrepareCatalog nem indít maintenance-et,
+nem vált Git-verziót, és nem migrál: külön venv-be telepít pontos csomagverziókat,
+privát naplóval, SHA256-ellenőrzött hivatalos pip-wheelből, kizárólag bináris
+csomagokkal. Nem módosít rendszer-Pythont, `.env`-et vagy `.htaccess`-t.
+A három képkimeneti könyvtár jogosultságát ellenőrzi/előkészíti, és a helyi
+`public/.user.ini`-ben 256 MB-os feltöltést állít be. A korábbi INI és könyvtárjogok
+privát mentésbe kerülnek. Stagingen a meglévő crontab megtartásával egy izolált,
+`flock`-kal védett, percenkénti indítót vesz fel; ez is a ready-jelzőig vár.
+
+A Deploy teljes mentés után csak ezt az egy migrációt futtatja. A meglévő adatok
+lenyomata változatlan kell maradjon; csak a három üres katalógusfeldolgozó tábla,
+egy migrációs sor és a `Process:Catalog`, `Apply:Catalog` web-jogosultság jelenhet
+meg. Nem rendel jogosultságot szerepkörhöz. Ellenőrzés után nyitja meg a workert.
+A végső health check valódi queue-próbával, nem-root workerből készített
+szintetikus PDF-kiolvasással és JPEG-rendereléssel is ellenőriz. Nem hoz létre
+üzleti katalógust/terméket vagy publikált oldalképet. Ugyanazon release Resume
+esetén a `-PrepareCatalogProcessing` kapcsoló ismét szükséges.
+
 ### Ellenőrzött rendelési napló migrációja
 
 A 2026.11.26-i kiadás külön előkészített kivétel, nem általános migrációengedély:

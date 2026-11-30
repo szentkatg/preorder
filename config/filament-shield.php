@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Filament\Pages\CatalogProcessing;
 use App\Filament\Resources\AdminUsers\AdminUserResource;
 use BezhanSalleh\FilamentShield\Resources\Roles\RoleResource;
 use Filament\Pages\Dashboard;
@@ -217,6 +218,7 @@ return [
         'prefix' => 'view',
         'exclude' => [
             Dashboard::class,
+            CatalogProcessing::class, // Uses the explicit Process:Catalog / Apply:Catalog permissions.
         ],
     ],
 
@@ -255,6 +257,8 @@ return [
     */
 
     'custom_permissions' => [
+        'Process:Catalog' => 'Katalógusfeldolgozás – Feltöltés, elemzés és képpárosítás',
+        'Apply:Catalog' => 'Katalógusfeldolgozás – Jóváhagyott módosítások alkalmazása és visszavonása',
         'Update:PartnerPortalAvailability' => 'Partnerportál elérhetősége – Ki-/bekapcsolás és üzenet módosítása',
         'Import:PartnerPool' => 'ERP-partnerpool – Partner átvétele a törzsbe',
         'Publish:PricingProjectLifecycle' => 'Árprojekt életciklus – Lezárás és árak publikálása',

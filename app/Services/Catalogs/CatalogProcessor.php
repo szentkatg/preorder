@@ -1,0 +1,520 @@
+<?php
+
+namespace App\Services\Catalogs;
+
+use App\Jobs\ProcessCatalog;
+use App\Models\Catalog;
+use App\Models\CatalogProcessingBatch;
+use App\Models\CatalogProcessingItem;
+use App\Models\CatalogProcessingRun;
+use App\Models\ColorImage;
+use App\Models\Product;
+use App\Models\User;
+use Filament\Facades\Filament;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\Process\Process;
+
+class CatalogProcessor
+{
+    public const OPERATIONS = [
+        'photos' => '1. Termékfotók párosítása és átnevezése',
+        'metadata' => '2. Katalógusoldalak és terméksorrend ellenőrzése',
+        'pages' => '3. Oldalankénti JPG-k készítése',
+        'urls' => '4. Fotóhivatkozások ellenőrzése és frissítése',
+    ];
+
+    public function __construct(private CatalogFiles $files) {}
+
+    public function authorize(User $user, bool $apply = false): void
+    {
+        abort_unless($user->canAccessPanel(Filament::getPanel('admin')), 403);
+        Gate::forUser($user)->authorize('Process:Catalog');
+        if ($apply) {
+            Gate::forUser($user)->authorize('Apply:Catalog');
+        }
+    }
+
+    public function createBatch(User $user, Catalog $catalog, UploadedFile $pdf, array $photos, ?UploadedFile $zip): CatalogProcessingBatch
+    {
+        $this->authorize($user);
+        $directory = 'catalog-processing/sources/'.Str::uuid();
+        $path = $this->files->path($directory);
+        if (! mkdir($path, 0700, true)) {
+            throw new CatalogProcessingException('A munkamappa nem hozható létre.');
+        }
+        try {
+            $pdfPath = $directory.'/source.pdf';
+            $stream = fopen($pdf->getRealPath(), 'rb');
+            $header = fread($stream, 1024);
+            fclose($stream);
+            if (! str_contains($header, '%PDF-')) {
+                $this->invalid('Nem PDF fájl.');
+            }
+            if (! copy($pdf->getRealPath(), $this->files->path($pdfPath))) {
+                throw new CatalogProcessingException('A PDF nem menthető.');
+            }
+            $images = $this->files->storeImages($directory, $photos, $zip);
+
+            return CatalogProcessingBatch::create(['catalog_id' => $catalog->id, 'created_by' => $user->id,
+                'name' => Str::limit($pdf->getClientOriginalName(), 200, ''), 'pdf_path' => $pdfPath,
+                'pdf_sha256' => hash_file('sha256', $this->files->path($pdfPath)),
+                'context' => $this->context($catalog), 'images' => $images]);
+        } catch (\Throwable $exception) {
+            // Only the newly created private UUID directory is removed on upload failure.
+            Storage::disk('local')->deleteDirectory($directory);
+            throw $exception;
+        }
+    }
+
+    public function products(CatalogProcessingBatch $batch): Builder
+    {
+        return Product::query()->where('season_id', $batch->context['season_id'])
+            ->where('brand_id', $batch->context['brand_id'])
+            ->where('order_sheet_type_id', $batch->context['order_sheet_type_id']);
+    }
+
+    public function start(User $user, CatalogProcessingBatch $batch, string $operation, int $dpi = 300): CatalogProcessingRun
+    {
+        $this->authorize($user);
+        if (! isset(self::OPERATIONS[$operation]) || ! in_array($dpi, [150, 200, 300], true)) {
+            $this->invalid('Érvénytelen feldolgozási művelet vagy felbontás.');
+        }
+        if ($operation === 'photos' && ! $batch->images) {
+            $this->invalid('Ehhez a munkamenethez nincsenek feltöltött termékfotók.');
+        }
+        $this->assertContext($batch);
+        $run = DB::transaction(function () use ($batch, $operation, $dpi, $user) {
+            CatalogProcessingBatch::whereKey($batch->id)->lockForUpdate()->firstOrFail();
+            if ($batch->runs()->whereIn('status', ['queued', 'running', 'applying'])->exists()) {
+                $this->invalid('Ebben a munkamenetben már folyamatban van egy művelet.');
+            }
+
+            return $batch->runs()->create(['created_by' => $user->id, 'operation' => $operation,
+                'status' => 'queued', 'settings' => ['dpi' => $dpi]]);
+        });
+        ProcessCatalog::dispatch($run->id)->onConnection('catalog_processing')->onQueue('catalog-processing');
+
+        return $run;
+    }
+
+    public function execute(CatalogProcessingRun $run): void
+    {
+        if (! CatalogProcessingRun::whereKey($run->id)->where('status', 'queued')->update(['status' => 'running', 'started_at' => now()])) {
+            return;
+        }
+        $run->refresh();
+        try {
+            $this->authorize(User::findOrFail($run->created_by));
+            $batch = $run->batch;
+            $this->assertContext($batch);
+            $this->files->verifyBatch($batch);
+            $directory = $this->files->runDirectory($run->id);
+            $products = $this->products($batch)->with('colors')->orderBy('id')->get();
+            if ($run->operation === 'urls') {
+                $this->urlProposals($run, $products->pluck('id')->all());
+                $result = ['warnings' => []];
+            } else {
+                $request = ['operation' => $run->operation, 'pdf' => $this->files->path($batch->pdf_path),
+                    'output' => $directory, 'dpi' => $run->settings['dpi'],
+                    'max_pages' => config('catalog-processing.max_pages'), 'max_pixels' => config('catalog-processing.max_pixels'),
+                    'max_output_bytes' => config('catalog-processing.max_output_bytes'),
+                    'products' => $products->map(fn ($p) => ['id' => $p->id, 'model_code' => $p->model_code,
+                        'colors' => $p->colors->map(fn ($c) => ['id' => $c->id, 'name' => $c->name_hu])->all()])->all(),
+                    'images' => collect($batch->images)->map(fn ($i) => array_replace($i, ['path' => $this->files->path($i['path'])]))->all()];
+                file_put_contents($directory.'/request.json', json_encode($request, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+                $process = new Process([(string) config('catalog-processing.python'),
+                    base_path('infrastructure/catalog/process_catalog.py'), '--request', $directory.'/request.json', '--result', $directory.'/result.json']);
+                $process->setTimeout((int) config('catalog-processing.timeout'));
+                $process->run();
+                if (! $process->isSuccessful() || ! is_file($directory.'/result.json') || filesize($directory.'/result.json') > 25000000) {
+                    throw new CatalogProcessingException('A PDF-feldolgozó nem fejeződött be. Ellenőrizze a Python-környezetet (pypdfium2, Pillow), a fájlokat és a méretkorlátokat.');
+                }
+                $result = json_decode(file_get_contents($directory.'/result.json'), true, 128, JSON_THROW_ON_ERROR);
+                match ($run->operation) {
+                    'metadata' => $this->metadataProposals($run, $result, $products),
+                    'photos' => $this->photoProposals($run, $result, $products),
+                    'pages' => $this->pageProposal($run, $result),
+                };
+            }
+            $run->update(['status' => 'ready', 'finished_at' => now(), 'summary' => [
+                'total' => $run->items()->count(), 'page_count' => $result['page_count'] ?? null,
+                'warnings' => array_slice($result['warnings'] ?? [], 0, 100)]]);
+        } catch (\Throwable $exception) {
+            $run->items()->delete();
+            $run->update(['status' => 'failed', 'finished_at' => now(), 'error' => $this->safeError($exception)]);
+            report($exception);
+        }
+    }
+
+    private function metadataProposals(CatalogProcessingRun $run, array $result, $products): void
+    {
+        $indexed = $products->keyBy('id');
+        foreach ($result['products'] ?? [] as $row) {
+            $product = $indexed->get($row['product_id']);
+            if (! $product) {
+                continue;
+            }
+            $pages = array_unique(array_column($row['hits'], 'page'));
+            $page = $row['page'] === null ? null : $row['page'] - $run->batch->context['page_offset'];
+            $proposal = ['catalog_page' => $page, 'catalog_sort' => $row['sort']];
+            $before = $this->productValues($product);
+            $state = $page === null ? 'missing' : (count($pages) > 1 || $page <= 0 ? 'review' : ($before == $proposal ? 'unchanged' : 'proposed'));
+            $run->items()->create(['kind' => 'metadata', 'product_id' => $product->id,
+                'label' => $product->model_code.' – '.$product->name_hu, 'state' => $state,
+                'before' => $before, 'proposal' => $proposal, 'evidence' => ['hits' => $row['hits'],
+                    'note' => 'A sorrend oldalonként fentről lefelé, balról jobbra értelmezett javaslat. Több előfordulásnál ellenőrzés szükséges.']]);
+        }
+    }
+
+    private function photoProposals(CatalogProcessingRun $run, array $result, $products): void
+    {
+        $indexed = $products->keyBy('id');
+        $counters = [];
+        foreach ($result['photos'] ?? [] as $row) {
+            $source = collect($run->batch->images)->firstWhere('key', $row['source']);
+            $best = $row['best'];
+            $product = $indexed->get($best['product_id'] ?? 0);
+            $color = $product?->colors->firstWhere('id', $best['color_id'] ?? 0);
+            $group = $product?->id.':'.$color?->id;
+            $ordinal = $counters[$group] ?? 0;
+            $counters[$group] = $ordinal + 1;
+            $run->items()->create(['kind' => 'photos', 'label' => $source['name'],
+                'product_id' => $product?->id, 'color_id' => $color?->id,
+                'state' => $product && $color && ($row['method'] === 'filename' || ($best['score'] ?? 0) >= 85) ? 'review' : 'missing', 'before' => [],
+                'proposal' => ['product_id' => $product?->id, 'color_id' => $color?->id, 'ordinal' => $ordinal,
+                    'filename' => $product && $color ? $this->filename($product->model_code, $color->name_hu, $ordinal) : null],
+                'evidence' => ['source' => $source, 'method' => $row['method'], 'score' => $best['score'] ?? null,
+                    'publish_file' => $row['publish_file'], 'publish_sha256' => hash_file('sha256', $this->artifact($run, $row['publish_file'])),
+                    'preview_file' => $row['preview_file'],
+                    'candidates' => $row['candidates'], 'note' => 'A képi hasonlóság nem bizonyíték; ellenőrizze a modellt és a színt.']]);
+        }
+    }
+
+    private function pageProposal(CatalogProcessingRun $run, array $result): void
+    {
+        $pages = $result['pages'] ?? [];
+        if (! $pages) {
+            $this->invalid('Nem készültek oldalképek.');
+        }
+        foreach ($pages as &$page) {
+            $page['sha256'] = hash_file('sha256', $this->artifact($run, $page['file']));
+        }
+        $run->items()->create(['kind' => 'pages', 'label' => count($pages).' katalógusoldal', 'state' => 'proposed',
+            'before' => $run->batch->catalog->only(['pdf_file', 'image_folder', 'page_offset']),
+            'proposal' => ['page_count' => count($pages)], 'evidence' => ['pages' => $pages, 'dpi' => $run->settings['dpi']]]);
+    }
+
+    private function urlProposals(CatalogProcessingRun $run, array $productIds): void
+    {
+        $checker = app(CatalogImageUrlChecker::class);
+        // Published photo packages survive later PDF-only batches. Latest accepted package wins per slot.
+        $photos = CatalogProcessingItem::where('kind', 'photos')->whereNotNull('applied')->whereIn('product_id', $productIds)
+            ->whereHas('run', fn ($q) => $q->where('status', 'applied'))
+            ->orderByDesc('id')->get()->unique(fn ($i) => $i->product_id.':'.$i->color_id.':'.$i->proposal['ordinal']);
+        $slots = [];
+        foreach ($photos as $photo) {
+            $product = $this->products($run->batch)->find($photo->product_id);
+            if (! $product || ! $product->colors()->whereKey($photo->color_id)->exists()) {
+                continue;
+            }
+            $sort = ((int) $photo->proposal['ordinal'] + 1) * 10;
+            $existing = ColorImage::where('product_id', $photo->product_id)->where('color_id', $photo->color_id)->where('sort_order', $sort)->get();
+            $url = $photo->applied['image_url'];
+            $before = $existing->count() === 1 ? $this->imageValues($existing->first()) : [];
+            $proposal = ['product_id' => $photo->product_id, 'color_id' => $photo->color_id,
+                'image_url' => $url, 'sort_order' => $sort, 'active' => true];
+            $check = $checker->check($url);
+            $run->items()->create(['kind' => 'urls', 'product_id' => $photo->product_id, 'color_id' => $photo->color_id,
+                'label' => $photo->proposal['filename'], 'before' => $before, 'proposal' => $proposal,
+                'state' => $existing->count() > 1 || $check !== 'Elérhető' ? 'blocked' : ($before && collect($before)->except('id')->all() == $proposal ? 'unchanged' : 'proposed'),
+                'evidence' => ['check' => $check, 'conflict_count' => $existing->count(), 'photo_item_id' => $photo->id]]);
+            $slots[] = $photo->product_id.':'.$photo->color_id.':'.$sort;
+        }
+        foreach (ColorImage::whereIn('product_id', $productIds)->get() as $image) {
+            if (in_array($image->product_id.':'.$image->color_id.':'.$image->sort_order, $slots, true)) {
+                continue;
+            }
+            $check = $checker->check($image->image_url);
+            $run->items()->create(['kind' => 'urls', 'product_id' => $image->product_id, 'color_id' => $image->color_id,
+                'label' => $image->image_url, 'state' => 'diagnostic', 'before' => $this->imageValues($image),
+                'proposal' => [], 'evidence' => ['check' => $check, 'note' => 'Nincs jóváhagyott új fotópárosítás ehhez a képsorrendhez.']]);
+        }
+    }
+
+    public function editItem(User $user, CatalogProcessingItem $item, array $data): void
+    {
+        $this->authorize($user);
+        DB::transaction(function () use ($item, $data, $user) {
+            $run = CatalogProcessingRun::whereKey($item->run_id)->lockForUpdate()->firstOrFail();
+            $this->assertReady($run);
+            $this->assertContext($run->batch);
+            $evidence = $item->evidence;
+            $evidence['edits'] = array_slice(array_merge($evidence['edits'] ?? [], [[
+                'user_id' => $user->id, 'at' => now()->toIso8601String(), 'previous_proposal' => $item->proposal,
+            ]]), -100);
+            if ($item->kind === 'metadata') {
+                $values = validator($data, ['catalog_page' => 'required|integer|min:1|max:10000',
+                    'catalog_sort' => 'required|integer|min:0|max:100000'])->validate();
+                $this->products($run->batch)->findOrFail($item->product_id);
+                $pdfPage = (int) $values['catalog_page'] + $run->batch->context['page_offset'];
+                if ($run->summary['page_count'] ?? null) {
+                    if ($pdfPage < 1 || $pdfPage > $run->summary['page_count']) {
+                        $this->invalid('A megadott katalógusoldal az oldaleltolással együtt a PDF-en kívülre mutat.');
+                    }
+                }
+                $item->update(['proposal' => array_map('intval', $values), 'state' => 'proposed', 'evidence' => $evidence]);
+            } elseif ($item->kind === 'photos') {
+                $values = validator($data, ['product_id' => 'required|integer', 'color_id' => 'required|integer',
+                    'ordinal' => 'required|integer|min:0|max:999'])->validate();
+                $product = $this->products($run->batch)->findOrFail($values['product_id']);
+                $color = $product->colors()->findOrFail($values['color_id']);
+                $proposal = ['product_id' => $product->id, 'color_id' => $color->id, 'ordinal' => (int) $values['ordinal'],
+                    'filename' => $this->filename($product->model_code, $color->name_hu, (int) $values['ordinal'])];
+                $item->update(['product_id' => $product->id, 'color_id' => $color->id, 'proposal' => $proposal, 'state' => 'proposed', 'evidence' => $evidence]);
+            } else {
+                $this->invalid('Ez a javaslat itt nem szerkeszthető.');
+            }
+        });
+    }
+
+    public function requestApply(User $user, CatalogProcessingRun $run, array $ids): void
+    {
+        $this->authorize($user, true);
+        DB::transaction(function () use ($run, $ids, $user) {
+            $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            $this->assertReady($run);
+            $ids = array_values(array_unique(array_map('intval', $ids)));
+            $items = $run->items()->whereIn('id', $ids)->get();
+            if (! $ids || $items->count() !== count($ids) || $items->contains(fn ($i) => ! in_array($i->state, ['proposed', 'review'], true))) {
+                $this->invalid('Csak az adott futás érvényes, kijelölt javaslatai alkalmazhatók.');
+            }
+            $run->update(['status' => 'applying', 'applied_by' => $user->id,
+                'settings' => array_replace($run->settings, ['selected_ids' => $ids])]);
+        });
+        ProcessCatalog::dispatch($run->id, true)->onConnection('catalog_processing')->onQueue('catalog-processing');
+    }
+
+    public function apply(CatalogProcessingRun $run): void
+    {
+        try {
+            DB::transaction(function () use ($run) {
+                $catalog = Catalog::whereKey($run->batch->catalog_id)->lockForUpdate()->firstOrFail();
+                $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+                if ($run->status !== 'applying') {
+                    return;
+                }
+                $user = User::findOrFail($run->applied_by);
+                $this->authorize($user, true);
+                $this->assertContext($run->batch);
+                $this->files->verifyBatch($run->batch);
+                $items = $run->items()->whereIn('id', $run->settings['selected_ids'])->lockForUpdate()->get();
+                $names = [];
+                foreach ($items as $item) {
+                    if ($item->kind === 'metadata') {
+                        $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
+                        Gate::forUser($user)->authorize('update', $product);
+                        $this->assertSame($item->before, $this->productValues($product));
+                        if (! isset($item->proposal['catalog_page'], $item->proposal['catalog_sort']) || $item->proposal['catalog_page'] < 1) {
+                            $this->invalid('Hiányzó vagy érvénytelen oldalszám.');
+                        }
+                        $product->update($item->proposal);
+                        $item->update(['applied' => $this->productValues($product), 'state' => 'applied']);
+                    } elseif ($item->kind === 'photos') {
+                        $product = $this->products($run->batch)->findOrFail($item->product_id);
+                        $color = $product->colors()->findOrFail($item->color_id);
+                        $name = $this->filename($product->model_code, $color->name_hu, $item->proposal['ordinal']);
+                        if ($name !== $item->proposal['filename']) {
+                            $this->invalid('A modellkód vagy színnév megváltozott az előnézet óta. Készítsen új javaslatot.');
+                        }
+                        if (in_array($name, $names, true)) {
+                            $this->invalid('Két kijelölt fotó azonos célnevet kapna. Módosítsa a képsorszámot.');
+                        }
+                        $names[] = $name;
+                        // Worker re-encodes EXIF-oriented/transparent sources on a white background.
+                        $destination = $this->artifact($run, $item->evidence['publish_file']);
+                        if (! is_file($destination) || hash_file('sha256', $destination) !== $item->evidence['publish_sha256']) {
+                            $this->invalid('A fotó előnézeti változata hiányzik vagy megváltozott.');
+                        }
+                        $relative = 'product-images/catalog-run-'.$run->id.'/'.$name;
+                        $this->publishFile($destination, $relative);
+                        $item->update(['applied' => ['image_url' => $relative, 'sha256' => hash_file('sha256', $destination)], 'state' => 'applied']);
+                    } elseif ($item->kind === 'pages') {
+                        Gate::forUser($user)->authorize('update', $catalog);
+                        $this->assertSame($item->before, $catalog->only(['pdf_file', 'image_folder', 'page_offset']));
+                        $folder = 'generated-catalog-'.$catalog->id.'-run-'.$run->id;
+                        foreach ($item->evidence['pages'] as $page) {
+                            $source = $this->artifact($run, $page['file']);
+                            if (hash_file('sha256', $source) !== $page['sha256']) {
+                                $this->invalid('Az előnézeti oldalkép megváltozott. Generálja újra.');
+                            }
+                            $this->publishFile($source, 'catalog-pages/'.$folder.'/'.$page['file']);
+                        }
+                        $pdf = 'catalogs/generated-run-'.$run->id.'.pdf';
+                        $this->publishFile($this->files->path($run->batch->pdf_path), $pdf);
+                        $catalog->update(['image_folder' => $folder, 'pdf_file' => $pdf]);
+                        $item->update(['applied' => $catalog->only(['pdf_file', 'image_folder', 'page_offset']), 'state' => 'applied']);
+                    } elseif ($item->kind === 'urls') {
+                        $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
+                        if (! $product->colors()->whereKey($item->color_id)->exists()) {
+                            $this->invalid('A szín már nem tartozik a termékhez.');
+                        }
+                        $matches = ColorImage::where('product_id', $item->product_id)->where('color_id', $item->color_id)
+                            ->where('sort_order', $item->proposal['sort_order'])->lockForUpdate()->get();
+                        if ($matches->count() > 1) {
+                            $this->invalid('Ütköző képsorrend a törzsben.');
+                        }
+                        $image = $matches->first();
+                        $this->assertSame($item->before, $image ? $this->imageValues($image) : []);
+                        Gate::forUser($user)->authorize($image ? 'update' : 'create', $image ?? ColorImage::class);
+                        if (app(CatalogImageUrlChecker::class)->check($item->proposal['image_url']) !== 'Elérhető') {
+                            $this->invalid('Az új kép nem elérhető.');
+                        }
+                        $image ??= new ColorImage;
+                        $image->fill($item->proposal)->save();
+                        $item->update(['applied' => $this->imageValues($image), 'state' => 'applied']);
+                    }
+                }
+                $run->update(['status' => 'applied', 'applied_at' => now(), 'error' => null]);
+            }, 1);
+        } catch (\Throwable $exception) {
+            $run->refresh()->update(['status' => 'ready', 'error' => $this->safeError($exception)]);
+            report($exception);
+        }
+    }
+
+    public function rollback(User $user, CatalogProcessingRun $run): void
+    {
+        $this->authorize($user, true);
+        DB::transaction(function () use ($run, $user) {
+            $catalog = Catalog::whereKey($run->batch->catalog_id)->lockForUpdate()->firstOrFail();
+            $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            if ($run->status !== 'applied') {
+                $this->invalid('Ez a futás nem vonható vissza.');
+            }
+            foreach ($run->items()->where('state', 'applied')->orderByDesc('id')->lockForUpdate()->get() as $item) {
+                if ($item->kind === 'metadata') {
+                    $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
+                    Gate::forUser($user)->authorize('update', $product);
+                    $this->assertSame($item->applied, $this->productValues($product));
+                    $product->update($item->before);
+                } elseif ($item->kind === 'pages') {
+                    Gate::forUser($user)->authorize('update', $catalog);
+                    $this->assertSame($item->applied, $catalog->only(['pdf_file', 'image_folder', 'page_offset']));
+                    $catalog->update($item->before);
+                } elseif ($item->kind === 'urls') {
+                    $image = ColorImage::lockForUpdate()->findOrFail($item->applied['id']);
+                    Gate::forUser($user)->authorize($item->before ? 'update' : 'delete', $image);
+                    $this->assertSame($item->applied, $this->imageValues($image));
+                    $item->before ? $image->update(collect($item->before)->except('id')->all()) : $image->delete();
+                } elseif ($item->kind === 'photos') {
+                    // Keep files; never break URLs that have already been accepted separately.
+                    if (ColorImage::where('image_url', $item->applied['image_url'])->exists()) {
+                        $this->invalid('A fotó már szerepel a törzsben. Előbb vonja vissza a fotóhivatkozások frissítését.');
+                    }
+                }
+                $item->update(['state' => 'rolled_back']);
+            }
+            $summary = $run->summary;
+            $summary['rollback'] = ['user_id' => $user->id, 'at' => now()->toIso8601String()];
+            $run->update(['status' => 'rolled_back', 'summary' => $summary]);
+        });
+    }
+
+    public function artifact(CatalogProcessingRun $run, string $name): string
+    {
+        if (! preg_match('/^[a-zA-Z0-9_-]+\.(jpg|json)$/D', $name)) {
+            $this->invalid('Érvénytelen feldolgozott fájlnév.');
+        }
+
+        return $this->files->runDirectory($run->id).'/'.$name;
+    }
+
+    public function filename(string $model, string $color, int $ordinal): string
+    {
+        $model = preg_replace('/[^A-Z0-9]/', '', Str::upper(Str::ascii($model)));
+        $color = trim(preg_replace('/[^A-Z0-9]+/', '_', Str::upper(Str::ascii($color))), '_');
+        if (! $model || ! $color || strlen($model.'_'.$color) > 180) {
+            $this->invalid('A modellkódból/színnévből nem képezhető biztonságos fájlnév.');
+        }
+
+        return $model.'_'.$color.($ordinal ? '_'.$ordinal : '').'.jpg';
+    }
+
+    private function publishFile(string $source, string $relative): void
+    {
+        // Destination comes solely from IDs and strictly generated names, never the upload name.
+        if (! preg_match('~^(product-images/catalog-run-\d+/[A-Z0-9_]+\.jpg|catalog-pages/generated-catalog-\d+-run-\d+/page-\d+\.jpg|catalogs/generated-run-\d+\.pdf)$~D', $relative)) {
+            $this->invalid('Érvénytelen publikálási cél.');
+        }
+        $path = public_path($relative);
+        if (is_file($path)) {
+            if (hash_file('sha256', $path) !== hash_file('sha256', $source)) {
+                $this->invalid('A verziózott célfájl már létezik eltérő tartalommal.');
+            }
+
+            return;
+        }
+        if (! is_dir(dirname($path)) && ! mkdir(dirname($path), 0755, true) && ! is_dir(dirname($path))) {
+            throw new CatalogProcessingException('A publikus célmappa nem írható.');
+        }
+        if (! copy($source, $path.'.tmp') || ! rename($path.'.tmp', $path)) {
+            throw new CatalogProcessingException('A fájl nem publikálható.');
+        }
+    }
+
+    private function context(Catalog $catalog): array
+    {
+        return array_map('intval', $catalog->only(['season_id', 'brand_id', 'order_sheet_type_id', 'page_offset']));
+    }
+
+    private function assertContext(CatalogProcessingBatch $batch): void
+    {
+        $this->assertSame($batch->context, $this->context($batch->catalog()->firstOrFail()));
+    }
+
+    private function productValues(Product $product): array
+    {
+        return ['catalog_page' => $product->catalog_page === null ? null : (int) $product->catalog_page,
+            'catalog_sort' => $product->catalog_sort === null ? null : (int) $product->catalog_sort];
+    }
+
+    private function imageValues(ColorImage $image): array
+    {
+        return ['id' => $image->id, 'product_id' => $image->product_id, 'color_id' => $image->color_id,
+            'image_url' => $image->image_url, 'sort_order' => (int) $image->sort_order, 'active' => (bool) $image->active];
+    }
+
+    private function assertReady(CatalogProcessingRun $run): void
+    {
+        if ($run->status !== 'ready') {
+            $this->invalid('Csak elkészült, még nem alkalmazott előnézet módosítható.');
+        }
+    }
+
+    private function assertSame(array $expected, array $actual): void
+    {
+        if ($expected != $actual) {
+            $this->invalid('Az előnézet óta megváltoztak az adatok. Készítsen új előnézetet; nem írunk felül közben végzett módosítást.');
+        }
+    }
+
+    private function safeError(\Throwable $exception): string
+    {
+        return $exception instanceof ValidationException ? collect($exception->errors())->flatten()->first()
+            : ($exception instanceof AuthorizationException ? 'Nincs jogosultság a művelethez.'
+                : ($exception instanceof CatalogProcessingException
+                    ? Str::limit($exception->getMessage(), 500) : 'A művelet nem hajtható végre. Ellenőrizze a feldolgozó naplóját.'));
+    }
+
+    private function invalid(string $message): never
+    {
+        throw ValidationException::withMessages(['catalog' => $message]);
+    }
+}

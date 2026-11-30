@@ -23,6 +23,7 @@
 /public/storage
 /public/catalogs/*.pdf
 /public/catalog-pages/
+/public/product-images/catalog-run-*/
 /storage/app/public/catalogs/
 /storage/app/public/catalog-pages/
 /storage/*.key

@@ -1,0 +1,170 @@
+# Katalógusfeldolgozás
+
+Admin menüpont: **Törzsadatok → Katalógus feldolgozása** (`/admin/catalog-processing`).
+Négy egymástól független, háttérben futó művelet. Nincs OCR, felhős AI vagy
+katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF szükséges.
+
+## Használat
+
+1. A Katalógusok törzsben legyen meg a szezon, márka és rendelőlaptípus szerinti
+   katalógus. Ellenőrizni kell az oldaleltolást: a `products.catalog_page` plusz
+   `catalogs.page_offset` a fizikai PDF-oldalszám (1-től).
+2. Új munkamenetnél válassza ki a katalógust, töltse fel a PDF-et, és opcionálisan
+   a JPEG/PNG/WebP termékfotókat ZIP-ben vagy mappaválasztással.
+   Nagy képmennyiséghez a ZIP ajánlott. A mappaválasztás böngészőtámogatás- és
+   PHP `max_file_uploads`-függő; hiányos feltöltést a fájldarabszám ellenőrzése elutasít.
+3. Válasszon feldolgozási műveletet. A munkamenet és futás később is megnyitható.
+   A várakozó/futó feladat státusza 4 másodpercenként frissül; az oldal elhagyható.
+4. Nézze át a javaslatokat. Az előnézet nem módosít törzset és nem kapcsol át
+   katalógust. A kijelölés kezdetben üres. A „Minden szűrt javaslat kijelölése”
+   az összes találati oldal alkalmazható javaslatait jelöli, nem csak az aktuális 50 sort.
+5. A megerősítő ablak után a kijelölt változások alkalmazása is háttérben fut.
+
+### 1. Fotók párosítása és átnevezése
+
+- Strukturált fájlnévnél a modell/szín egyezése erősebb, mint a képi hasonlóság.
+- Ismeretlen fájlnévnél a katalógusban szereplő képek megjelenése, a közeli
+  modellkódok és színnevek alapján ajánl párosítást. A 0–100 érték heurisztikus
+  hasonlóság, **nem valószínűség vagy bizonyított egyezés**.
+- Gyenge (85 alatti) képi találat nem jelölhető ki közvetlenül: előbb kézzel
+  meg kell adni/megerősíteni a modellt és színt a „Javaslat javítása” ablakban.
+- Több nézet, hasonló fazon, apró színeltérés, összetett elrendezés vagy a PDF-ben
+  nem szereplő fotó téves javaslatot is eredményezhet. Ellenőrzés kötelező.
+- Bélyegképek és a legközelebbi képi jelöltek láthatók. Kézzel módosítható a
+  modell, szín és képsorszám. 0 = elsődleges, 1, 2… = további fotók.
+- Fájlnév: kötőjelek/szóközök nélküli nagybetűs modellkód, `_`, ASCII-ra
+  alakított nagybetűs színnév, opcionális `_1` utótag, `.jpg`.
+- JPEG-re kódolás: EXIF-tájolás alkalmazása, átlátszóság fehérre alakítása.
+  Az eredeti nem változik. Azonos célnevek ütközése blokkolja az alkalmazást.
+- Jóváhagyás után új verziózott fotócsomag készül; ZIP-ben letölthető.
+  **A `color_images` tábla ekkor még nem változik.** A 4. művelet kapcsolja be.
+
+### 2. Katalógusoldal és terméksorrend
+
+- A modellkód szóköz/kötőjel/alsóvonás eltérésekkel is kereshető; a kódrészlet
+  nem egyezhet más hosszabb kód közepén.
+- Sorrendjavaslat: PDF-oldalanként vizuális sorok, fentről lefelé, balról jobbra.
+  A `catalog_sort` globális sorrendjavaslat; `catalog_group_sort` nem változik.
+- A meglévő és javasolt érték külön látszik; több PDF-oldalon előforduló modell
+  és hiányzó modell külön állapotot kap. A hiányzó modell nem törlődik.
+- A javaslat kézzel javítható. PDF-en kívülre mutató oldalszám nem menthető.
+- Új PDF-verzió új munkamenetben feltölthető. Nem kell hozzá újra fotókat feltölteni,
+  párosítani vagy átnevezni. A korábbi fotópárosítások megmaradnak.
+
+### 3. Oldalankénti JPG
+
+- Választható 150/200/300 DPI; `page-001.jpg`, `page-002.jpg` stb.
+- Minden oldal megnyitható ellenőrzéshez. Az új PDF és JPG-k csak megerősítés
+  után, új `catalog-pages/generated-catalog-{id}-run-{id}` verzióban lesznek használatban.
+- A régi PDF és oldalképek nem íródnak felül. Visszavonáskor a korábbi
+  katalógushivatkozások állnak vissza, ha közben nem módosították őket.
+
+### 4. Képhivatkozások
+
+- A kiválasztott katalógus hatókörének meglévő képhivatkozásait ellenőrzi.
+- Az elfogadott fotócsomagok legutóbbi modell/szín/képsorszám párosításából
+  javasolja a `color_images` létrehozását vagy URL-frissítését. Képsorrend: 10,20,30…
+- Duplikált képsorrend esetén nincs automatikus felülírás. Párosítás nélküli
+  régi URL csak diagnosztikai sor, nem kerül automatikusan törlésre.
+- A helyi fájl valódi, olvasható képfájl kell legyen. Külső URL-nél csak a
+  `CATALOG_IMAGE_HOSTS` listában engedélyezett HTTPS domaineket ellenőrzi,
+  nyilvános IP-re rögzített kapcsolattal, átirányítás nélkül. Nem engedélyezett
+  külső URL „nem ellenőrzött”, nem automatikusan „hibás”.
+
+## Jogosultság és adatvédelem
+
+Migráció hozza létre a két egyéni jogosultságot (a Szerepkörök alatt):
+
+- `Process:Catalog`: oldal, feltöltés, előnézet, javaslat javítása, privát fájlok.
+- `Apply:Catalog`: kijelölt változások alkalmazása és visszavonása.
+
+Az alkalmazáshoz ezen felül a megfelelő törzs módosítási jogosultsága is kell:
+Product update, Catalog update, ColorImage create/update; visszavonásnál szükség
+esetén ColorImage delete. A szuperadmin gate a meglévő szabály szerint működik.
+Más szerepkör automatikusan nem kap hozzáférést.
+
+Tárolás: `catalog_processing_batches`, `catalog_processing_runs`,
+`catalog_processing_items`. Eredeti feltöltések és feldolgozási előnézetek privát
+`storage/app/private/catalog-processing` alatt. A publikus új fotók
+`public/product-images/catalog-run-*` alatt; nem kerülnek Gitbe.
+
+Audit: feltöltő, feldolgozó/alkalmazó felhasználó, időpontok, forrás SHA256,
+előző/javasolt/alkalmazott értékek, kiválasztott sorok és visszavonó adatai.
+Visszavonás csak változatlan aktuális értékeknél; közben végzett kézi módosítást
+nem ír felül. Publikus fájlokat nem töröl automatikusan, így a már használt
+hivatkozások megmaradnak. Közvetlenül használt fotócsomag csak a hivatkozásfrissítés
+visszavonása után vonható vissza. Takarítás külön, ellenőrzött művelet legyen.
+
+Nem változik: ár, rendelés, termék/szín aktív állapota, partnerláthatóság,
+terméknevek és katalóguscsoportok.
+
+## Telepítési előfeltételek – nem sima kód-pull
+
+2026.11.30-i élő előellenőrzés: NAS app Python 3.13.5, `venv` van, `pip` /
+`ensurepip`, Pillow és PDFium nincs. Teszttárhelyen az alapértelmezett Python
+3.6.8 nem használható, de `/opt/alt/python311/bin/python3.11` elérhető.
+A NAS SSH-felhasználónak nincs Docker-socket írási joga, és az általános
+`sudo docker` jelszót igényel; az engedélyezett `preorder-admin artisan`
+belépési pont nem hozhat létre új host oldali konténert. Nincs meglévő,
+olvasható `preorder ... schedule:run` host cron-bejegyzés. Ezért az első
+NAS worker konténer indítása egyszeri rendszergazdai feladat.
+A javasolt `preorder-v2-dev-catalog-worker` az app aktuális image-ét, a projekt
+ismert bind mountját és privát Docker-hálózatát használja, `www-data` userrel.
+Az első indításkor a `storage/app/private/catalog-runtime/worker-ready` jelzőre
+várjon: ezt csak a csomagtelepítés, migráció és ellenőrzések után szabad létrehozni.
+A futó rendszer még a régi verzión maradt, maintenance nem indult.
+
+A funkció külön migrációt és **tartós háttérfeldolgozó környezetet** igényel.
+A telepítő segédparancs védelmeit emiatt nem szabad megkerülni. Az éles rendszeren
+és a NAS-on ebben a fejlesztési lépésben nem történt módosítás.
+
+1. Python 3.11+ és külön virtuális környezet. Példa Linuxon, az alkalmazás
+   könyvtárából, rendszergazda által engedélyezett helyre:
+
+   ```sh
+   python3 -m venv /opt/preorder-catalog-venv
+   /opt/preorder-catalog-venv/bin/python -m pip install -r infrastructure/catalog/requirements.txt
+   ```
+
+2. `.env`: `CATALOG_PYTHON=/opt/preorder-catalog-venv/bin/python`. Windowsos helyi
+   teszthez a megfelelő python.exe abszolút útvonala. Nem a default queue driverre
+   támaszkodunk: a `catalog_processing` nevű adatbázisos kapcsolat dedikált.
+   Az előkészített NAS/teszt kiadás alapértelmezett venv-je a privát
+   `storage/app/private/catalog-runtime/venv`; ehhez nem kell `.env`-módosítás.
+3. PHP: meglévő DOM, ZIP, GD, cURL; engedélyezett Symfony Process/proc_open.
+   `php artisan migrate --force`, majd `php artisan catalog:doctor`.
+4. Dedikált, nem root worker, megfelelő írható privát/publikus adatkönyvtárakkal:
+
+   ```sh
+   php artisan queue:work catalog_processing --queue=catalog-processing --timeout=1200 --tries=1 --sleep=3 --max-time=3600
+   ```
+
+   Supervisor/systemd vagy konténeres felügyelet indítsa újra. A queue
+   `retry_after=1800`, a job timeout 1200, a PDF-alfolyamat timeout 900 másodperc.
+   Deploy után `php artisan queue:restart` és a felügyelt worker újraindítása.
+   Tárhelyen előbb ellenőrizni kell a Python/folyamatindítás/háttérfuttatás
+   engedélyezettségét. Ha nem biztosítható, külön izolált worker szükséges;
+   **nem váltunk szinkron HTTP-feldolgozásra**.
+5. PHP `upload_max_filesize`, `post_max_size`, webserver body limit és tárhelykeret
+   összehangolása. Livewire helyett hagyományos multipart feltöltés, így annak
+   alapértelmezett 12 MB korlátja nem akadály, a szerver limitek továbbra is élnek.
+6. Alapkorlátok: 400 PDF-oldal, 2000 fotó, képenként 40 Mpx, 256 MB feltöltési
+   fájl, összesen 1 GB kibontott kép, futásonként 512 MB kimenet, 128 MB szabad
+   hely-tartalék. Az eredetik, előnézetek és publikus változatok külön helyet
+   foglalnak; a több GB-os csomagokat kis tárhelyen nem szabad engedélyezni.
+   A Python alfolyamat Unix alatt 2 GB címtér- és 900 s CPU-korlátot is kap.
+
+## Ellenőrzés
+
+```sh
+php -d extension=pdo_sqlite -d extension=sqlite3 infrastructure/scripts/test-worktree.php --filter 'CatalogProcessingTest|DatabaseMigrationTest'
+python -m unittest discover -s tests/catalog -v
+```
+
+A Python tesztekhez a fixture PDF előállításához ReportLab szükséges; a futó
+alkalmazásnak nem. A rendszer nem használ teszt/éles adatbázisból származó adatot
+a Python tesztekben. Helyi valódi mintán is ellenőrzendő a kiolvasás és renderelés.
+
+Hivatalos API-háttér:
+[PDFium renderelés és objektumok](https://pypdfium2.readthedocs.io/en/stable/python_api.html),
+[Laravel queue worker és időkorlátok](https://laravel.com/docs/12.x/queues).

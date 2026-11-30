@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CatalogProcessingController;
 use App\Http\Controllers\PartnerHelpController;
 use App\Livewire\Partner\AddressShow;
 use App\Livewire\Partner\Auth\ForgotPassword;
@@ -19,6 +20,13 @@ use App\Livewire\Partner\SharedCatalogGroupOrder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
+
+Route::middleware('auth:web')->prefix('admin/catalog-processing-files')->name('admin.catalog-processing.')->group(function () {
+    Route::post('/upload', [CatalogProcessingController::class, 'store'])->name('upload');
+    Route::get('/batch/{batch}/pdf', [CatalogProcessingController::class, 'pdf'])->name('pdf');
+    Route::get('/item/{item}/image', [CatalogProcessingController::class, 'image'])->name('image');
+    Route::get('/run/{run}/photos', [CatalogProcessingController::class, 'photos'])->name('photos');
+});
 
 Route::get('/', function () {
     return view('welcome');

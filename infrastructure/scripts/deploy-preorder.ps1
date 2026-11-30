@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Both', 'Nas', 'Staging')][string] $Target = 'Both',
-    [ValidateSet('Check', 'Deploy', 'Resume')][string] $Mode = 'Check',
+    [ValidateSet('Check', 'Deploy', 'Resume', 'PrepareCatalog')][string] $Mode = 'Check',
     [switch] $Publish,
     [switch] $PrepareOrderStatusAudit,
+    [switch] $PrepareCatalogProcessing,
     [string] $RunId
 )
 
@@ -11,6 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $releaseRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $releaseTemplate = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $PSScriptRoot 'preorder-release.php')
+$catalogLibrary = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'catalog-runtime.php')))
 $releaseTargets = if ($Target -eq 'Both') { @('Nas', 'Staging') } else { @($Target) }
 $releaseBranches = @{ Nas = 'feature/pricing-module'; Staging = 'release/pricing-staging-20261029' }
 
@@ -25,6 +27,7 @@ function Assert-ReleasePaths {
     param([string[]] $Paths)
     foreach ($path in $Paths) {
         if ($PrepareOrderStatusAudit -and $path -ceq 'database/migrations/2026_11_26_090000_create_order_status_logs_table.php') { continue }
+        if ($PrepareCatalogProcessing -and $path -ceq 'database/migrations/2026_11_30_100000_create_catalog_processing_tables.php') { continue }
         if ($path -match '^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)') {
             throw "Separate schema/build/dependency/configuration preparation required: $path. No maintenance has started."
         }
@@ -34,19 +37,29 @@ function Assert-ReleasePaths {
 function Invoke-ReleaseRemote {
     param(
         [ValidateSet('Nas', 'Staging')][string] $Environment,
-        [ValidateSet('inspect', 'backup', 'deploy', 'verify', 'health')][string] $Operation,
+        [ValidateSet('inspect', 'backup', 'deploy', 'verify', 'health', 'catalog-runtime')][string] $Operation,
         [string] $Baseline
     )
     if ($Baseline -notmatch '^[a-f0-9]{40}$') { throw 'Invalid remote baseline' }
     $code = $releaseTemplate.Replace('__TARGET__', $Environment).Replace('__MODE__', $Operation).
         Replace('__COMMIT__', $releaseCommit).Replace('__BASE_COMMIT__', $Baseline).Replace('__RUN_ID__', $RunId).
-        Replace('__PREPARE_ORDER_STATUS_AUDIT__', $(if ($PrepareOrderStatusAudit) { '1' } else { '0' }))
+        Replace('__PREPARE_ORDER_STATUS_AUDIT__', $(if ($PrepareOrderStatusAudit) { '1' } else { '0' })).
+        Replace('__PREPARE_CATALOG_PROCESSING__', $(if ($PrepareCatalogProcessing) { '1' } else { '0' })).
+        Replace('__CATALOG_RUNTIME_LIBRARY__', $catalogLibrary)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
     $evaluation = "eval(substr(base64_decode('$encoded'), 5));"
     $remoteCommand = if ($Environment -eq 'Nas') {
         'sudo -n /usr/local/sbin/preorder-admin artisan tinker --execute="' + $evaluation + '"' + [char]10
     } else {
         '/opt/alt/php83/usr/bin/php -d memory_limit=512M -r "' + $evaluation + '"' + [char]10
+    }
+    if ($Operation -eq 'inspect') {
+        $hostProbe = @'
+printf '__PREORDER_HOST_DOCKER_WRITABLE__='; if test -w /var/run/docker.sock; then echo yes; else echo no; fi
+printf '__PREORDER_HOST_CRONTAB__='; command -v crontab || printf '\n'
+printf '__PREORDER_HOST_SCHEDULER__='; if test -r /etc/crontab; then grep -c 'preorder.*schedule:run' /etc/crontab || true; else echo unreadable; fi
+'@
+        $remoteCommand = $hostProbe + [char]10 + $remoteCommand
     }
     $sshConfig = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh/config'
     if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw 'The existing pinned SSH configuration is required' }
@@ -77,7 +90,16 @@ function Invoke-ReleaseRemote {
         $json = @($out -split '\r?\n' | Where-Object { $_ -match '^\{.*\}$' } | Select-Object -Last 1)
         if ($json.Count -ne 1) { throw "Missing structured result: $Environment / $Operation" }
         Write-Host $json[0]
-        return ($json[0] | ConvertFrom-Json)
+        $result = $json[0] | ConvertFrom-Json
+        if ($Operation -eq 'inspect') {
+            $hostFacts = @{}
+            foreach ($line in ($out -split '\r?\n')) {
+                if ($line -match '^__PREORDER_HOST_([A-Z_]+)__=(.*)$') { $hostFacts[$Matches[1]] = $Matches[2] }
+            }
+            $result | Add-Member -NotePropertyName host_capabilities -NotePropertyValue $hostFacts
+            Write-Host ('Host capabilities: ' + ($hostFacts | ConvertTo-Json -Compress))
+        }
+        return $result
     } finally { $process.Dispose() }
 }
 
@@ -87,6 +109,8 @@ try {
     $releaseHasLock = $releaseMutex.WaitOne(0)
     if (-not $releaseHasLock) { throw 'Another NAS/staging deployment command is running' }
     if ($Publish -and $Mode -ne 'Deploy') { throw '-Publish is only valid with -Mode Deploy' }
+    if ($Mode -eq 'PrepareCatalog' -and -not $PrepareCatalogProcessing) { throw 'PrepareCatalog requires -PrepareCatalogProcessing' }
+    if ($PrepareOrderStatusAudit -and $PrepareCatalogProcessing) { throw 'Only one specifically reviewed schema preparation may be selected' }
     if ($Mode -eq 'Resume' -and -not $RunId) { throw 'Resume requires the RunId printed by the interrupted deployment' }
     if (-not $RunId) { $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 12) }
     if ($RunId -notmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$') { throw 'Invalid RunId' }
@@ -96,7 +120,7 @@ try {
     $origin = Invoke-ReleaseGit -Arguments @('remote', 'get-url', 'origin')
     if ($origin -notmatch '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)szentkatg/preorder(?:\.git)?/?$') { throw 'Unexpected Git repository' }
     $dirty = Invoke-ReleaseGit -Arguments @('status', '--porcelain', '--untracked-files=all')
-    if ($dirty -and $Mode -eq 'Deploy') { throw 'Commit the reviewed local changes first. This command never creates a commit or discards files.' }
+    if ($dirty -and $Mode -in @('Deploy','PrepareCatalog')) { throw 'Commit the reviewed local changes first. This command never creates a commit or discards files.' }
     if ($dirty -and $Mode -eq 'Check') { Write-Warning 'Local changes exist. Check describes committed HEAD only; nothing will be deployed.' }
     if ($PrepareOrderStatusAudit) {
         $migrationText = [IO.File]::ReadAllText((Join-Path $releaseRoot 'database/migrations/2026_11_26_090000_create_order_status_logs_table.php')).Replace("`r`n", "`n")
@@ -104,6 +128,13 @@ try {
         try { $migrationHash = [BitConverter]::ToString($migrationHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($migrationText))).Replace('-', '').ToLowerInvariant() }
         finally { $migrationHasher.Dispose() }
         if ($migrationHash -ne 'b315e15326a85730fdd853efa9adb6c58c0fee1cbfdc89cc12e6e783d7b2c168') { throw 'The reviewed audit migration content changed; no maintenance has started.' }
+    }
+    if ($PrepareCatalogProcessing) {
+        $migrationText = [IO.File]::ReadAllText((Join-Path $releaseRoot 'database/migrations/2026_11_30_100000_create_catalog_processing_tables.php')).Replace("`r`n", "`n")
+        $migrationHasher = [Security.Cryptography.SHA256]::Create()
+        try { $migrationHash = [BitConverter]::ToString($migrationHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($migrationText))).Replace('-', '').ToLowerInvariant() }
+        finally { $migrationHasher.Dispose() }
+        if ($migrationHash -ne 'd6725284bb9413f8ba31bbc22d896a9c5f63ee590a6d1531f1c42b00525c528c') { throw 'The reviewed catalogue migration changed; no maintenance has started.' }
     }
     Write-Host "Preorder $Mode | $Target | $($releaseCommit.Substring(0, 7)) | RunId: $RunId"
     $states = @{}
@@ -121,6 +152,13 @@ try {
             Assert-ReleasePaths -Paths @($changes -split '\r?\n' | Where-Object { $_ })
             if (-not $state.dump_available) { throw "$environment is missing its backup executable" }
         }
+    }
+    if ($Mode -eq 'PrepareCatalog') {
+        foreach ($environment in $releaseTargets) {
+            $null = Invoke-ReleaseRemote -Environment $environment -Operation catalog-runtime -Baseline $states[$environment].head
+        }
+        Write-Host 'CATALOG RUNTIME PREPARATION OK. No code/database installation or maintenance was performed.'
+        exit 0
     }
     if ($Mode -eq 'Deploy') {
         if ($Publish) {

@@ -172,11 +172,40 @@ function preorderAuditAddedRows(string $table, array $rows, array $existingIds, 
         : $added[0]['migration'] === basename(preorderAuditMigrationPath(), '.php') && (int) $added[0]['batch'] === $batch, 'Unexpected migration/permission addition');
 }
 
-function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false): void
+function preorderCatalogMigrationPath(): string
+{
+    return 'database/migrations/2026_11_30_100000_create_catalog_processing_tables.php';
+}
+
+function preorderCatalogMigrationValidate(string $contents): void
+{
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $contents)) === 'd6725284bb9413f8ba31bbc22d896a9c5f63ee590a6d1531f1c42b00525c528c', 'Reviewed catalogue migration content changed');
+}
+
+function preorderCatalogAddedRows(string $table, array $rows, array $existingIds, int $batch): void
+{
+    syncGuard(in_array($table, ['permissions', 'migrations'], true), 'Unsupported catalogue migration table');
+    $existingIds = array_map('strval', $existingIds);
+    $added = array_values(array_filter($rows, static fn ($row) => ! in_array((string) $row['id'], $existingIds, true)));
+    if ($table === 'permissions') {
+        $names = array_column($added, 'name');
+        sort($names);
+        syncGuard(count($added) === 2 && $names === ['Apply:Catalog', 'Process:Catalog']
+            && array_unique(array_column($added, 'guard_name')) === ['web'], 'Unexpected catalogue permission additions');
+    } else {
+        syncGuard(count($added) === 1 && $added[0]['migration'] === basename(preorderCatalogMigrationPath(), '.php')
+            && (int) $added[0]['batch'] === $batch, 'Unexpected catalogue migration addition');
+    }
+}
+
+function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false): void
 {
     foreach ($paths as $path) {
         syncGuard(is_string($path) && $path !== '' && ! str_contains($path, "\n"), 'Invalid changed path');
         if ($prepareOrderStatusAudit && $path === preorderAuditMigrationPath()) {
+            continue;
+        }
+        if ($prepareCatalog && $path === preorderCatalogMigrationPath()) {
             continue;
         }
         syncGuard(! preg_match('~^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)~', $path),
@@ -188,6 +217,10 @@ if (defined('PREORDER_DEPLOY_LIBRARY_ONLY')) {
     return;
 }
 
+$catalogLibrary = '__CATALOG_RUNTIME_LIBRARY__';
+syncGuard(! str_starts_with($catalogLibrary, '__'), 'Catalogue runtime library missing');
+eval(substr(base64_decode($catalogLibrary, true), 5));
+
 $releaseOwnsMaintenance = false;
 try {
     $target = '__TARGET__';
@@ -196,11 +229,12 @@ try {
     $baseline = '__BASE_COMMIT__';
     $runId = '__RUN_ID__';
     $prepareOrderStatusAudit = '__PREPARE_ORDER_STATUS_AUDIT__' === '1';
+    $prepareCatalog = '__PREPARE_CATALOG_PROCESSING__' === '1';
     $spec = preorderReleaseTarget($target);
     $nas = $target === 'Nas';
     $root = $spec['root'];
     $database = $spec['database'];
-    syncGuard(in_array($mode, ['inspect', 'backup', 'deploy', 'verify', 'health'], true), 'Unsupported deployment mode');
+    syncGuard(in_array($mode, ['inspect', 'backup', 'deploy', 'verify', 'health', 'catalog-runtime'], true), 'Unsupported deployment mode');
     syncGuard((bool) preg_match('/^[a-f0-9]{40}$/D', $expected) && (bool) preg_match('/^[a-f0-9]{40}$/D', $baseline), 'Invalid commit');
     syncGuard((bool) preg_match('/^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/D', $runId), 'Invalid deployment identifier');
     if (! $nas) {
@@ -239,13 +273,43 @@ try {
     $files = array_map(static fn ($path) => basename($path, '.php'), glob($root.'/database/migrations/*.php'));
     $applied = $db->query('SELECT migration FROM migrations')->fetchAll(PDO::FETCH_COLUMN);
     $pending = array_values(array_diff($files, $applied));
+    $php = $nas ? PHP_BINARY : '/opt/alt/php83/usr/bin/php';
     $auditRoot = $nas ? $root.'/storage/app/private/release-audit' : '/home/szeganet/preorder-staging-releases/.release-audit';
     $audit = $auditRoot.'/preorder-'.$runId.'-'.substr($expected, 0, 12);
     if ($mode === 'inspect') {
+        $python = syncRead(['/bin/sh', '-c', 'command -v python3 || true'], $root);
+        $pythonProbe = null;
+        if ($python !== '') {
+            try {
+                $pythonProbe = json_decode(syncRead([$python, '-c', 'import sys,json,importlib.util; print(json.dumps({"version":sys.version.split()[0],"venv":importlib.util.find_spec("venv") is not None,"pip":importlib.util.find_spec("pip") is not None,"pdfium":importlib.util.find_spec("pypdfium2") is not None,"pillow":importlib.util.find_spec("PIL") is not None}))'], $root), true, flags: JSON_THROW_ON_ERROR);
+            } catch (Throwable) {
+                $pythonProbe = ['available' => false];
+            }
+        }
+        $catalogCapabilities = ['python' => $python, 'runtime' => $pythonProbe, 'proc_open' => function_exists('proc_open'),
+            'flock' => syncRead(['/bin/sh', '-c', 'command -v flock || true'], $root),
+            'crontab' => syncRead(['/bin/sh', '-c', 'command -v crontab || true'], $root),
+            'euid' => function_exists('posix_geteuid') ? posix_geteuid() : null,
+            'free_bytes' => disk_free_space($root), 'upload_max_filesize' => ini_get('upload_max_filesize'), 'post_max_size' => ini_get('post_max_size')];
+        $catalogCapabilities['architecture'] = php_uname('m');
+        $catalogCapabilities['alternate_python'] = array_values(array_filter(array_merge(
+            glob('/opt/alt/python*/bin/python3*') ?: [], glob('/usr/local/bin/python3*') ?: []),
+            static fn ($path) => is_executable($path) && (bool) preg_match('~/python3(?:\.\d+)?$~D', $path)));
+        $catalogCapabilities['venv_ensurepip'] = $python !== '' && syncRead([$python, '-c', 'import importlib.util; print(importlib.util.find_spec("ensurepip") is not None)'], $root) === 'True';
         $resume = is_file($audit.'/before.json') ? json_decode(file_get_contents($audit.'/before.json'), true, flags: JSON_THROW_ON_ERROR) : null;
         echo json_encode(['status' => 'checked', 'environment' => $target, 'head' => $head, 'database' => $database,
             'maintenance' => $app->isDownForMaintenance(), 'pending_migrations' => $pending, 'dump_available' => is_executable('/usr/bin/mariadb-dump'),
-            'resume_baseline' => $resume['head'] ?? null, 'verified' => is_file($audit.'/verified.json')], JSON_THROW_ON_ERROR).PHP_EOL;
+            'resume_baseline' => $resume['head'] ?? null, 'verified' => is_file($audit.'/verified.json'), 'catalog_capabilities' => $catalogCapabilities], JSON_THROW_ON_ERROR).PHP_EOL;
+
+        return;
+    }
+    if ($mode === 'catalog-runtime') {
+        syncGuard($prepareCatalog && $head === $baseline && ! $app->isDownForMaintenance() && $pending === [], 'Runtime preparation prerequisites failed');
+        $envHash = hash_file('sha256', $root.'/.env');
+        $htaccessHash = hash_file('sha256', $root.'/public/.htaccess');
+        $result = catalogRuntimePrepare($root, $nas);
+        syncGuard(hash_file('sha256', $root.'/.env') === $envHash && hash_file('sha256', $root.'/public/.htaccess') === $htaccessHash, 'Environment or directory protection changed');
+        echo json_encode(['status' => 'catalog_runtime_prepared', 'environment' => $target, 'runtime' => $result], JSON_THROW_ON_ERROR).PHP_EOL;
 
         return;
     }
@@ -257,6 +321,11 @@ try {
             $db->query('SELECT id, order_id, event, occurred_at, email_status FROM order_status_logs LIMIT 0')->closeCursor();
             syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name='View:OrderStatusHistory' AND guard_name='web'")->fetchColumn() === 1, 'Audit permission missing');
             $checks[] = ['audit_schema_and_permission' => true];
+        }
+        if ($prepareCatalog) {
+            catalogRuntimeCheck($root);
+            syncRead([$php, 'artisan', 'catalog:doctor', '--queue-probe', '--wait=80'], $root);
+            $checks[] = ['catalog_runtime_and_non_root_worker' => true];
         }
         if ($nas) {
             $web = posix_getpwnam('www-data');
@@ -305,7 +374,7 @@ try {
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
-        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit);
+        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog);
         $prepareAudit = $prepareOrderStatusAudit && in_array(preorderAuditMigrationPath(), $changes, true);
         $migrationPreparation = null;
         if ($prepareAudit) {
@@ -317,6 +386,19 @@ try {
                 'migrations' => $db->query('SELECT id FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'batch' => (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1,
             ];
+        }
+        if ($prepareCatalog && in_array(preorderCatalogMigrationPath(), $changes, true)) {
+            syncGuard(! $prepareAudit, 'Only one schema preparation is supported');
+            catalogRuntimeCheck($root);
+            preorderCatalogMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderCatalogMigrationPath()], $root)."\n");
+            foreach (['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] as $table) {
+                syncGuard(! in_array($table, $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true), 'Catalogue table already exists');
+            }
+            syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name IN ('Process:Catalog','Apply:Catalog') AND guard_name='web'")->fetchColumn() === 0, 'Catalogue permissions already exist');
+            $migrationPreparation = ['kind' => 'catalog',
+                'permissions' => $db->query('SELECT id FROM permissions ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
+                'migrations' => $db->query('SELECT id FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
+                'batch' => (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1];
         }
         if (! is_dir($auditRoot)) {
             syncGuard(mkdir($auditRoot, 0700, true), 'Cannot create private audit root');
@@ -365,19 +447,22 @@ try {
     $before = json_decode(file_get_contents($audit.'/before.json'), true, flags: JSON_THROW_ON_ERROR);
     syncGuard($before['target'] === $expected && $before['head'] === $baseline, 'Backup does not match this release');
     $migrationPreparation = $before['migration_preparation'] ?? null;
-    syncGuard($migrationPreparation === null || $prepareOrderStatusAudit, 'This release requires the explicit audit migration option');
+    $catalogMigration = ($migrationPreparation['kind'] ?? null) === 'catalog';
+    syncGuard($migrationPreparation === null || ($catalogMigration ? $prepareCatalog : $prepareOrderStatusAudit), 'This release requires its explicit schema preparation option');
     if ($mode === 'deploy') {
         syncGuard($head === $baseline && $app->isDownForMaintenance(), 'Server changed after backup');
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Fetched target changed');
-        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit);
+        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog);
         if ($migrationPreparation !== null) {
-            preorderAuditMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderAuditMigrationPath()], $root)."\n");
+            $catalogMigration ? preorderCatalogMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderCatalogMigrationPath()], $root)."\n")
+                : preorderAuditMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderAuditMigrationPath()], $root)."\n");
         }
         syncRun(['git', 'merge', '--ff-only', $expected], 'fast-forward', $root, $audit);
         syncRun([$php, 'artisan', 'optimize:clear', '--no-interaction'], 'optimize-clear', $root, $audit);
         if ($migrationPreparation !== null) {
-            preorderAuditMigrationValidate(file_get_contents($root.'/'.preorderAuditMigrationPath()));
-            syncRun([$php, 'artisan', 'migrate', '--path='.preorderAuditMigrationPath(), '--force', '--no-interaction'], 'audit-migration', $root, $audit);
+            $migrationPath = $catalogMigration ? preorderCatalogMigrationPath() : preorderAuditMigrationPath();
+            $catalogMigration ? preorderCatalogMigrationValidate(file_get_contents($root.'/'.$migrationPath)) : preorderAuditMigrationValidate(file_get_contents($root.'/'.$migrationPath));
+            syncRun([$php, 'artisan', 'migrate', '--path='.$migrationPath, '--force', '--no-interaction'], 'reviewed-migration', $root, $audit);
         }
         if (array_key_exists('filament:optimize-clear', Artisan::all())) {
             syncRun([$php, 'artisan', 'filament:optimize-clear', '--no-interaction'], 'filament-clear', $root, $audit);
@@ -403,13 +488,18 @@ try {
     if ($migrationPreparation !== null) {
         foreach (['permissions', 'migrations'] as $table) {
             $rows = $db->query('SELECT * FROM `'.$table.'` ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
-            preorderAuditAddedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
+            $catalogMigration ? preorderCatalogAddedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch'])
+                : preorderAuditAddedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
         }
-        $expectedTables = [...$before['tables'], 'order_status_logs'];
+        $addedTables = $catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ['order_status_logs'];
+        $expectedTables = [...$before['tables'], ...$addedTables];
         $actualTables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
         sort($expectedTables);
         sort($actualTables);
-        syncGuard($expectedTables === $actualTables && (int) $db->query('SELECT COUNT(*) FROM order_status_logs')->fetchColumn() === 0, 'Unexpected schema or initial audit data');
+        syncGuard($expectedTables === $actualTables, 'Unexpected schema');
+        foreach ($addedTables as $table) {
+            syncGuard((int) $db->query('SELECT COUNT(*) FROM `'.$table.'`')->fetchColumn() === 0, 'Unexpected initial migration data');
+        }
     }
     foreach ($before['view_definitions'] as $view => $definition) {
         $quoted = chr(96).str_replace(chr(96), chr(96).chr(96), $view).chr(96);
@@ -417,6 +507,14 @@ try {
     }
     if (! is_file($audit.'/verified.json')) {
         syncWrite($audit.'/verified.json', json_encode(['commit' => $expected, 'unchanged_tables' => count($before['fingerprints'])], JSON_THROW_ON_ERROR));
+    }
+    if ($prepareCatalog) {
+        catalogRuntimeCheck($root);
+        $readyPath = catalogRuntimePaths($root)['base'].'/worker-ready';
+        if (! is_file($readyPath)) {
+            syncWrite($readyPath, $expected."\n");
+            chmod($readyPath, 0644);
+        }
     }
     syncRun([$php, 'artisan', 'up', '--no-interaction'], 'maintenance-up-'.bin2hex(random_bytes(3)), $root, $audit);
     echo json_encode(['status' => 'verified_live', 'environment' => $target, 'head' => $head,

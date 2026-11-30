@@ -15,6 +15,7 @@ class PreorderDeploymentSafetyTest extends TestCase
         }
 
         require_once dirname(__DIR__, 2).'/infrastructure/scripts/preorder-release.php';
+        require_once dirname(__DIR__, 2).'/infrastructure/scripts/catalog-runtime.php';
     }
 
     public function test_targets_are_fixed_and_exclude_production(): void
@@ -101,5 +102,45 @@ class PreorderDeploymentSafetyTest extends TestCase
             ['migrations', [['id' => 1, 'migration' => 'unreviewed', 'batch' => 42]]],
             ['migrations', [['id' => 1, 'migration' => '2026_11_26_090000_create_order_status_logs_table', 'batch' => 43]]],
         ];
+    }
+
+    public function test_catalogue_migration_is_explicit_content_pinned_and_not_an_audit_exception(): void
+    {
+        $path = preorderCatalogMigrationPath();
+        preorderCatalogMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.$path));
+        preorderReleaseCheckPaths([$path], false, true);
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([$path], true);
+    }
+
+    public function test_catalogue_option_cannot_allow_arbitrary_migrations(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths(['database/migrations/unreviewed.php'], false, true);
+    }
+
+    public function test_catalogue_migration_content_cannot_change_silently(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderCatalogMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderCatalogMigrationPath())."\n");
+    }
+
+    public function test_catalogue_additions_are_exactly_two_permissions_and_one_migration(): void
+    {
+        preorderCatalogAddedRows('permissions', [['id' => 1], ['id' => 2, 'name' => 'Process:Catalog', 'guard_name' => 'web'],
+            ['id' => 3, 'name' => 'Apply:Catalog', 'guard_name' => 'web']], ['1'], 42);
+        preorderCatalogAddedRows('migrations', [['id' => 1, 'migration' => basename(preorderCatalogMigrationPath(), '.php'), 'batch' => 42]], [], 42);
+        $this->expectException(DomainException::class);
+        preorderCatalogAddedRows('permissions', [['id' => 2, 'name' => 'Process:Catalog', 'guard_name' => 'web']], [], 42);
+    }
+
+    public function test_runtime_and_cron_can_only_target_staging_or_nas_not_production(): void
+    {
+        $this->assertSame('/var/www/html/storage/app/private/catalog-runtime/venv/bin/python', catalogRuntimePaths('/var/www/html')['python']);
+        $line = catalogRuntimeCronLine('/home/szeganet/preorder-staging-releases/20261029-561a247');
+        $this->assertStringContainsString('# preorder-catalog-staging', $line);
+        $this->assertStringNotContainsString('production', $line);
+        $this->expectException(DomainException::class);
+        catalogRuntimePaths('/home/szeganet/preorder-production-git');
     }
 }

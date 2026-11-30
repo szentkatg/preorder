@@ -31,6 +31,15 @@ return [
 
     'connections' => [
 
+        'catalog_processing' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => 'jobs',
+            'queue' => 'catalog-processing',
+            'retry_after' => 1800,
+            'after_commit' => true,
+        ],
+
         'sync' => [
             'driver' => 'sync',
         ],
