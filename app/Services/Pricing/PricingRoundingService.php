@@ -26,7 +26,7 @@ class PricingRoundingService
 
     public function resolve(int $projectId, string $priceType, int $priceListId, int $currencyId): ?PricingRoundingRule
     {
-        $rules = PricingRoundingRule::query()
+        $rules = app(PricingOperationCache::class)->remember('rounding:'.json_encode([$projectId, $priceType, $priceListId, $currencyId]), fn () => PricingRoundingRule::query()
             ->where('pricing_project_id', $projectId)
             ->where('price_type', $priceType)
             ->where('active', true)
@@ -34,7 +34,7 @@ class PricingRoundingService
             ->where(fn ($query) => $query->whereNull('currency_id')->orWhere('currency_id', $currencyId))
             ->get()
             ->sortByDesc(fn (PricingRoundingRule $rule): int => ($rule->price_list_id !== null ? 2 : 0) + ($rule->currency_id !== null ? 1 : 0)
-            )->values();
+            )->values());
 
         if ($rules->count() > 1) {
             $weight = fn (PricingRoundingRule $rule): int => ($rule->price_list_id !== null ? 2 : 0) + ($rule->currency_id !== null ? 1 : 0);

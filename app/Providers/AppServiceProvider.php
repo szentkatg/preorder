@@ -7,6 +7,7 @@ use App\Http\Middleware\EnsurePartnerPortalIsAvailable;
 use App\Http\Middleware\RequirePartnerSeason;
 use App\Models\User;
 use App\Services\Auth\LoginAuditRecorder;
+use App\Services\Pricing\PricingOperationCache;
 use BezhanSalleh\FilamentShield\Facades\FilamentShield;
 use Filament\Tables\Table;
 use Illuminate\Auth\Events\Login;
@@ -24,7 +25,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->scoped(PricingOperationCache::class);
     }
 
     /**

@@ -129,6 +129,7 @@ class RetailCalculationDependencyService
 
     public function assertCalculationCurrent(PricingCalculationRow $row): void
     {
+        app(PricingOperationCache::class)->loadReferences($row);
         if ($row->currency?->code !== 'HUF') {
             $source = $row->sourceRetailRow;
             if (! $source || ! $row->priceList || $source->product_id != $row->product_id
@@ -145,8 +146,12 @@ class RetailCalculationDependencyService
         $cost = PricingCalculationRow::query()->where('pricing_project_id', $row->pricing_project_id)
             ->where('product_id', $row->product_id)->where('color_key', $row->color_key)
             ->where('price_type', PricingCalculationRow::TYPE_COST)->where('price_list_key', 0)
-            ->where('currency_id', $row->currency_id)
-            ->with(['product', 'supplier', 'currency'])->first();
+            ->where('currency_id', $row->currency_id)->first();
+
+        if ($cost) {
+            app(PricingOperationCache::class)->loadReferences($cost);
+            $cost->loadMissing(['product', 'supplier', 'currency']);
+        }
 
         if (! $cost || ! $row->priceList) {
             throw new DomainException('A kisker ár forráskalkulációja vagy árlistája hiányzik. Előbb számítsd újra a bekerülési értéket és a HUF kisker árakat.');

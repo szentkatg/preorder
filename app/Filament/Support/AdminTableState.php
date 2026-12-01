@@ -20,7 +20,7 @@ class AdminTableState
             return;
         }
 
-        $table->persistFiltersInSession()->persistSearchInSession()
+        $table->searchOnBlur()->persistFiltersInSession()->persistSearchInSession()
             ->persistColumnSearchesInSession()->persistSortInSession()
             ->filtersApplyAction(fn (Action $action): Action => $table->getFiltersLayout() === FiltersLayout::Dropdown
                 ? $action->alpineClickHandler('await $wire.applyTableFilters(); close()') : $action);

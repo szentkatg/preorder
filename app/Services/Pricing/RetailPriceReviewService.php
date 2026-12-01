@@ -165,6 +165,7 @@ class RetailPriceReviewService
             // Match the calculation services' lock order for concurrent cost/retail updates.
             PricingProject::query()->whereKey($row->pricing_project_id)->lockForUpdate()->firstOrFail();
             $stored = PricingCalculationRow::query()->lockForUpdate()->findOrFail($row->id);
+            app(PricingOperationCache::class)->loadReferences($stored);
             Gate::authorize('update', $stored);
 
             $this->assertEditableCalculation($stored);

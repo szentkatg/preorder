@@ -45,6 +45,8 @@ use Filament\Facades\Filament;
 use Filament\Tables\Columns\TextColumn;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -122,6 +124,45 @@ class ProductPricingWorkspaceTest extends TestCase
     private function settings(): array
     {
         return app(ProductPricingService::class)->open($this->project, $this->product);
+    }
+
+    public function test_product_editor_query_profile(): void
+    {
+        $settings = $this->settings();
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = ['sql' => $query->sql, 'ms' => $query->time];
+        });
+        $start = hrtime(true);
+        app(ProductPricingService::class)->approve($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertNotEmpty($queries);
+        // Same six-list fixture previously executed 419 queries. No wall-time bound on SQLite.
+        $this->assertLessThan(280, count($queries));
+        if (getenv('PRICING_QUERY_PROFILE') === '1') {
+            $groups = [];
+            foreach ($queries as $query) {
+                $groups[$query['sql']] = ($groups[$query['sql']] ?? 0) + 1;
+            }
+            arsort($groups);
+            File::put(base_path('.tmp/product-editor-profile.json'), json_encode([
+                'count' => count($queries), 'wall_ms' => (hrtime(true) - $start) / 1e6,
+                'sql_ms' => array_sum(array_column($queries, 'ms')), 'top' => array_slice($groups, 0, 15, true),
+            ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        }
+    }
+
+    public function test_preview_input_cache_does_not_leak_into_the_next_save(): void
+    {
+        $settings = $this->settings();
+        $input = $settings['data'];
+        $input['parameters']['list_'.$this->lists['rh']->id] = 5;
+        $input['parameters']['list_'.$this->lists['re']->id] = 1.3;
+        $service = app(ProductPricingService::class);
+        $preview = $service->preview($this->project, $this->product, $input, $settings['fingerprint']);
+        $this->assertEquals(22990, collect($preview['prices'])->firstWhere('list', 'RH')['final']);
+        $saved = $service->approve($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertEquals(21990, collect($saved['prices'])->firstWhere('list', 'RH')['final']);
+        $this->assertEquals(59.95, collect($saved['prices'])->firstWhere('list', 'RE')['final']);
     }
 
     public function test_all_pricing_grids_display_search_sort_and_export_current_product_exclusivity(): void

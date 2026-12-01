@@ -24,6 +24,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Table;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -59,6 +60,22 @@ class AdminListStateTest extends TestCase
         $this->parameter(['parameter_type' => 'shipping_cost_percent']);
         $this->parameter(['scope_type' => 'supplier_country', 'supplier_country_code' => 'CN']);
         $this->parameter(['pricing_project_id' => $this->second->id]);
+    }
+
+    public function test_search_waits_until_enter_or_blur_without_sending_requests_during_typing(): void
+    {
+        $page = Livewire::test(ListPricingParameters::class)
+            ->assertSee('wire:model="tableColumnSearches.value"', false)
+            ->assertSee('wire:model="tableSearch"', false)->assertSee('(Enter)', false)
+            ->assertSee('x-on:blur="$wire.$refresh()"', false)
+            ->assertDontSee('wire:model.live.debounce.500ms="tableColumnSearches.', false);
+        $this->assertTrue($page->instance()->getTable()->isSearchOnBlur());
+        $page->searchTableColumns(['value' => '9.7'])->assertCountTableRecords(1);
+        if (getenv('PRICING_SEARCH_CAPTURE') === '1') {
+            File::ensureDirectoryExists(base_path('.tmp/pricing-search-qa'));
+            File::put(base_path('.tmp/pricing-search-qa/page.html'),
+                $this->get(ListPricingParameters::getUrl())->assertOk()->getContent());
+        }
     }
 
     private function parameter(array $attributes = []): PricingParameter

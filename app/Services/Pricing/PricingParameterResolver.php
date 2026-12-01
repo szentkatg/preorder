@@ -17,7 +17,9 @@ class PricingParameterResolver
         ?int $currencyId = null,
         bool $requireUnique = false,
     ): ?PricingParameter {
-        $parameters = PricingParameter::query()
+        $key = 'parameters:'.json_encode([$pricingProjectId, $parameterType, $product->id, $product->item_main_group_id,
+            $product->material_composition, $supplierCountryCode, $priceListId, $currencyId]);
+        $parameters = app(PricingOperationCache::class)->remember($key, fn () => PricingParameter::query()
             ->where('pricing_project_id', $pricingProjectId)
             ->where('parameter_type', $parameterType)
             ->where('active', true)
@@ -58,7 +60,7 @@ class PricingParameterResolver
                     });
             })
             ->get()->filter(fn (PricingParameter $parameter): bool => $parameter->scope_type !== PricingParameter::SCOPE_ITEM_MAIN_GROUP_PATTERN
-                || ItemMainGroupCodePattern::matches((string) $parameter->item_main_group_pattern, $product->itemMainGroup?->code));
+                || ItemMainGroupCodePattern::matches((string) $parameter->item_main_group_pattern, $product->itemMainGroup?->code)));
 
         $sorted = $this->sortBySpecificity($parameters);
         if ($sorted->count() > 1 && $this->specificity($sorted[0]) === $this->specificity($sorted[1])

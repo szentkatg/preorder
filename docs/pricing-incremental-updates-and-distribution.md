@@ -1,5 +1,31 @@
 # Részleges árképzési frissítés és HUF kisker áreloszlás
 
+## Admin keresés és egytermékes mentés gyorsítása
+
+Az admin listák globális és oszloponkénti keresője **Enterre vagy a mező elhagyására**
+alkalmazza a keresést. A mezőben az `(Enter)` jelzés látszik. Gépelés közben csak
+helyi beviteli állapot változik, nincs minden rövid szünet után szerverkérés.
+A Filament keresőkomponens helyi nézetében a deferred `wire:model` tartja naprakészen
+a helyi szöveget; Enter és blur indít frissítést. Az egyszerű `wire:model.blur`
+nem lenne elegendő: a használt Livewire-verzióban Enterre még a régi értéket küldené.
+A nyitott mezőbe időközben beírt szöveget a későn visszaérkező válasz sem írhatja felül.
+A keresés, szűrés és rendezés munkamenetben tárolása változatlan.
+
+A termékenkénti árkezelés mentése a már zárolt termék és árprojekt tranzakcióján
+belül újrahasználja az azonos paraméter-, kerekítés- és változatlan törzsadat-olvasásokat.
+Nem tároljuk gyorsítótárban az ársorokat, az újraszámítás eredményét vagy a jogosultsági
+döntéseket. A függő árak érvényességi ellenőrzései továbbra is lefutnak. A gyorsítótár
+csak az aktuális számítás idejére él, a paraméterek módosítása után indul, és `finally`
+ágban hiba és előnézeti rollback esetén is megszűnik. Nem maradhat benne másik mentés
+vagy másik kérés adata. A mentés belső bemeneti validálása már nem építi fel másodszor
+a megjelenítési előnézetet és az ekkor már ellenőrzött konkurenciavédelmi lenyomatot.
+
+Az azonos, hat árlistás helyi tesztben a mentés lekérdezésszáma **419-ről
+239-re** csökkent (kb. **43%**). Ez SQLite-alapú lekérdezésszám-mérés, nem a tárhelyen
+mért válaszidő; a valós gyorsulást a tesztrendszeren kell ellenőrizni. A böngészős
+teszt valódi Filament/Livewire-kötésekkel, késleltetett, izolált válasz-visszajátszással
+ellenőrzi a kérésmentes gépelést, az Entert, a blur eseményt és a szöveg megőrzését.
+
 ## Kézi ár és beszerzési paraméterek
 
 A kisker-, nagyker-, disztribútori és outlet kézi árak mentése csak a módosított

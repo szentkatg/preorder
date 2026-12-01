@@ -23,6 +23,7 @@ class ForeignRetailCalculator
 
     public function calculate(PricingProject $project, PricingCalculationRow $source, PriceList $list): array
     {
+        app(PricingOperationCache::class)->loadReferences($source);
         $source->loadMissing(['currency', 'product', 'supplier']);
         $list->loadMissing('currency');
         if ($source->pricing_project_id != $project->id || $source->price_type !== 'retail'

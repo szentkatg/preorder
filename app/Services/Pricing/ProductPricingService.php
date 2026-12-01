@@ -23,6 +23,11 @@ class ProductPricingService
 {
     public function open(PricingProject $project, Product $product): array
     {
+        return $this->editorSettings($project, $product, true);
+    }
+
+    private function editorSettings(PricingProject $project, Product $product, bool $withDisplay): array
+    {
         $this->authorize($project, $product);
         $purchases = $product->purchasePrices()->where('active', true)->with(['currency', 'supplier', 'color'])->orderBy('product_purchase_price_id')->get();
         $rows = $this->rows($project, $product)->with(['color', 'priceList.currency'])->get();
@@ -69,9 +74,9 @@ class ProductPricingService
                 'parameters' => collect($fields)->map(fn ($field) => $this->inputValue($field['value']))->all(),
                 'sources' => $sources,
                 'manual' => $rows->where('price_type', '!=', 'cost')->mapWithKeys(fn ($row) => [$row->price_list_id.'_'.$row->color_key => $row->manual_price])->all()],
-            'initial_preview' => ['costs' => $rows->where('price_type', 'cost')->map(fn ($row) => ['color' => $row->color?->name_hu ?? 'Modell', 'price' => $row->final_price])->values()->all(),
-                'prices' => $this->pricePreview($project, $product)],
-            'fingerprint' => $this->fingerprint($project, $product)];
+            'initial_preview' => $withDisplay ? ['costs' => $rows->where('price_type', 'cost')->map(fn ($row) => ['color' => $row->color?->name_hu ?? 'Modell', 'price' => $row->final_price])->values()->all(),
+                'prices' => $this->pricePreview($project, $product)] : null,
+            'fingerprint' => $withDisplay ? $this->fingerprint($project, $product) : null];
     }
 
     public function fingerprint(PricingProject $project, Product $product): string
@@ -156,7 +161,7 @@ class ProductPricingService
         if (! hash_equals($this->fingerprint($project, $product), $fingerprint)) {
             throw new DomainException('A termék, a paraméterek vagy az árak időközben megváltoztak. Nyisd meg újra az árkezelőt.');
         }
-        $settings = $this->open($project, $product);
+        $settings = $this->editorSettings($project, $product, false);
         $input = $this->validate($input, $settings);
         foreach ($input['purchase_prices'] as $id => $value) {
             $purchase = $product->purchasePrices()->where('active', true)->findOrFail($id);
@@ -190,6 +195,12 @@ class ProductPricingService
     }
 
     private function calculatePrices(PricingProject $project, Product $product, array $manual, array $sources, bool $approve = true): array
+    {
+        // All editable inputs have been applied and the project/product locks are held.
+        return app(PricingOperationCache::class)->run(fn () => $this->calculatePricesUsingInputs($project, $product, $manual, $sources, $approve));
+    }
+
+    private function calculatePricesUsingInputs(PricingProject $project, Product $product, array $manual, array $sources, bool $approve): array
     {
         $run = app(CostCalculationService::class)->recalculate($project, $product->id);
         $this->assertRun($run);

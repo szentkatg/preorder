@@ -22,6 +22,7 @@ class WholesaleCalculator
 
     public function calculate(PricingProject $project, PricingCalculationRow $source, PriceList $list): array
     {
+        app(PricingOperationCache::class)->loadReferences($source);
         $source->loadMissing(['product', 'currency', 'supplier']);
         $list->loadMissing(['currency', 'retailPriceList']);
         if (! $list->active || $list->type !== 'wholesale'
