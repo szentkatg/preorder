@@ -15,6 +15,36 @@ Bezáráskor a még nem mentett adatok törlődnek; a lista változatlan marad.
 Mentéskor a listát és az átlagokat frissítjük, de **nem hívunk resetTable()-t**:
 a szűrők, rendezés, lapozás, kijelölés és oszlopbeállítások nem állnak vissza.
 
+## Előző szezon és devizás kézi árak
+
+Az árak táblázatában az **Előző szezon ára** az ugyanahhoz az árlistához tartozó,
+előző azonos típusú szezon (például W27 → W26) mentett `price_list_items` árát
+mutatja. A meglévő automatikus vagy kézi termékpárosítást használja. Ha nincs
+egyértelmű párosítás vagy mentett ár, „—” jelenik meg; nem kalkulációs munkaárat
+és nem más árlista árát vesszük át. Ez a kisker-, nagyker-, disztribútori és
+outlet sorokra egyaránt érvényes.
+
+A **Devizás kézi kiskerárak kitöltése** gomb megerősítés után felülírja az aktív
+devizás kiskerárlisták manuális árait a következő képlet szerint:
+
+`bekerülési érték × beállított HUF kisker szorzó × országszorzó / szezonárfolyam`
+
+Ezután a célárlista saját kerekítését és korrekcióját alkalmazza. A HUF forráslista
+a sorhoz kiválasztott HUF árlista; annak **paraméterként beállított szorzóját**
+használja, nem a kézi HUF árból visszaszámított tényleges szorzót. A HUF ár
+kerekítése sem kerül bele a képletbe. Például 460 Ft bekerülés és 4,7-es szorzó
+esetén a devizás számítás HUF-alapja 2162 Ft, akkor is, ha a kézi HUF ár 1990 Ft.
+
+A gomb a szerkesztőben még el nem mentett beszerzési árakkal és paraméterekkel
+számol, színváltozatonként. Nem írja át a HUF, nagyker-, disztribútori és outlet
+kézi árakat. A függő árak előnézete a megszokott módon újraszámolódik. Hiba esetén
+egyik kézi ár sem cserélődik ki. A kitöltés **nem ment és nem publikál**:
+a végleges mentéshez továbbra is a **Minden ár mentése és jóváhagyása** szükséges.
+A normál devizás kalkuláció képlete változatlan; a gomb az ettől független kézi
+árakat tölti ki. Bezárás / Mégse esetén ezek is eldobódnak.
+
+## Általános kalkulációs lista
+
 Az általános **Árkalkulációs sorok** lista:
 
 - Szállítás/vám: színezett szöveges cellák, folyamatos TextInputColumn nélkül.

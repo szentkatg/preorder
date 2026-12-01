@@ -27,12 +27,18 @@ class AdminTableFilters
                 foreach ($aliases as $alias) {
                     if (($existing[$alias] ?? null) instanceof SelectFilter) {
                         $existing[$alias]->multiple()->searchable();
+                        if ($class === ItemMainGroup::class) {
+                            $existing[$alias]->getOptionLabelFromRecordUsing(fn (ItemMainGroup $record) => $record->codeAndName('-'))
+                                ->searchable(['code', 'name']);
+                        }
 
                         continue 2;
                     }
                 }
                 $filters[] = SelectFilter::make('common_'.$field)->label($label)->multiple()->searchable()
-                    ->options(fn () => $class::query()->orderBy($name)->pluck($name, 'id')->all())
+                    ->options(fn () => $class === ItemMainGroup::class
+                        ? ItemMainGroup::query()->orderBy('code')->get()->mapWithKeys(fn (ItemMainGroup $group) => [$group->id => $group->codeAndName('-')])->all()
+                        : $class::query()->orderBy($name)->pluck($name, 'id')->all())
                     ->query(fn (Builder $query, array $data) => self::productFilter($query, $path, $field, $data['values'] ?? [], $model->isFillable($field)));
             }
             $filters[] = SelectFilter::make('common_catalog_group')->label('Katalóguscsoport')->multiple()->searchable()

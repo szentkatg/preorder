@@ -1,6 +1,14 @@
 <div class="product-pricing-editor">
     <p>Előnézet: bevitel közben nincs végleges mentés. A százalékok és szorzók csak az adott modellre érvényesek.
         A beszerzési ár módosítása törzsadatot változtat. Üres manuális ár = új kalkulált ár használata.</p>
+    @if ($page->pricingEditorSettings['foreign_lists'] ?? [])
+        <x-filament::button type="button" wire:click="fillForeignRetailManualPrices" wire:loading.attr="disabled"
+            wire:confirm="A devizás kiskerárak manuális értékeit felülírjuk a paraméterekből számolt árakkal. Folytatod?">
+            Devizás kézi kiskerárak kitöltése
+        </x-filament::button>
+        <p>Bekerülési érték × beállított HUF kisker szorzó × országszorzó / szezonárfolyam, az adott devizás árlista kerekítésével.
+            A kézi és a kerekített HUF árat nem használja. Csak az alábbi kézi devizás kiskerárakat tölti ki; mentés külön szükséges.</p>
+    @endif
     <p wire:loading role="status">A függő árak újraszámítása folyamatban…</p>
     @if ($page->pricingEditorError)
         <p role="alert" style="color:#ef4444">{{ $page->pricingEditorError }} Az alábbi árak az utolsó sikeres előnézetet mutatják; a hiba javításáig nem menthetők.</p>
@@ -53,10 +61,11 @@
             <p>Bekerülési szorzó = végleges ár HUF-ra váltva / bekerülési érték. Kereskedelmi szorzók: kisker / adott ár, illetve nagyker / disztribútori ár.</p>
             <div class="product-pricing-table-scroll">
                 <table class="product-pricing-preview">
-                    <thead><tr><th scope="col">Árlista / pénznem</th><th scope="col">Szín</th><th scope="col">Mentett ár</th><th scope="col">Új kalkulált ár</th><th scope="col">Manuális ár</th><th scope="col">Mentendő végleges ár</th><th scope="col">Bekerülési szorzó</th><th scope="col">Kisker / adott ár</th><th scope="col">Nagyker / adott ár</th></tr></thead>
+                    <thead><tr><th scope="col">Árlista / pénznem</th><th scope="col">Szín</th><th scope="col">Előző szezon ára</th><th scope="col">Mentett ár</th><th scope="col">Új kalkulált ár</th><th scope="col">Manuális ár</th><th scope="col">Mentendő végleges ár</th><th scope="col">Bekerülési szorzó</th><th scope="col">Kisker / adott ár</th><th scope="col">Nagyker / adott ár</th></tr></thead>
                     <tbody>
                         @foreach ($page->pricingEditorPreview['prices'] ?? [] as $price)
                             <tr wire:key="preview-{{ $price['key'] }}"><th scope="row">{{ $price['list'] }} ({{ $price['currency'] }})</th><td>{{ $price['color'] }}</td>
+                                <td>{{ isset($price['previous_season_price']) ? number_format((float) $price['previous_season_price'], 2, ',', ' ') : '—' }}</td>
                                 <td>{{ isset($page->pricingEditorSettings['original_prices'][$price['key']]) ? number_format((float) $page->pricingEditorSettings['original_prices'][$price['key']], 2, ',', ' ') : '—' }}</td>
                                 <td>{{ number_format((float) $price['calculated'], 2, ',', ' ') }}</td>
                                 <td><input aria-label="{{ $price['list'] }} {{ $price['color'] }} manuális ár" type="text" inputmode="decimal"

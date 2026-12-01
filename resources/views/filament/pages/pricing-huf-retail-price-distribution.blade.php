@@ -1,5 +1,12 @@
 <x-filament-panels::page>
     <div class="flex flex-wrap items-center gap-4">
+        @foreach ($this->retailCurrencyOptions() as $code)
+            <x-filament::button wire:click="selectRetailCurrency('{{ $code }}')" wire:loading.attr="disabled"
+                :color="$this->retailCurrencyCode() === $code ? 'primary' : 'gray'"
+                :aria-pressed="$this->retailCurrencyCode() === $code ? 'true' : 'false'">
+                {{ $code }}
+            </x-filament::button>
+        @endforeach
         <label>
             <span>Árprojekt</span>
             <select wire:change="selectPricingProject($event.target.value)" wire:loading.attr="disabled"
@@ -19,7 +26,7 @@
         </label>
     </div>
     <p>
-        Árprojekt, árlista, főcsoport és végleges HUF kisker ár szerinti összesítés,
+        Árprojekt, árlista, főcsoport és végleges {{ $this->retailCurrencyCode() }} kisker ár szerinti összesítés,
         a kézzel módosított árak figyelembevételével. Egy modell egy árkategórián belül egyszer szerepel;
         a színállások száma az érintett modellek aktív színeinek összege.
         Modell-szintű ár mellett is a terméktörzs aktív színeit számoljuk.

@@ -9,13 +9,13 @@ use Illuminate\Database\Eloquent\Builder;
 
 class HufRetailPriceDistribution
 {
-    public function query(?int $pricingProjectId): Builder
+    public function query(?int $pricingProjectId, string $currency = 'HUF'): Builder
     {
         // A model may have multiple color-level calculation rows at the same price.
         // Deduplicate it before joining/counting its active colors.
         $models = PricingCalculationRow::query()->where('price_type', 'retail')
             ->where('pricing_project_id', $pricingProjectId)
-            ->whereHas('currency', fn ($query) => $query->where('code', 'HUF'))
+            ->whereHas('currency', fn ($query) => $query->where('code', $currency))
             ->where('final_price', '>', 0)
             ->select(['pricing_project_id', 'price_list_id', 'product_id', 'final_price'])
             ->selectRaw('MIN(id) AS id')

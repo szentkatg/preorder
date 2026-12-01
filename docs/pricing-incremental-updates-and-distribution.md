@@ -50,6 +50,29 @@ Az Excel-export a teljes szűrt eredményt exportálja, nem csak a megjelenítet
 Az ár és a darabszámok valódi Excel-számok; az elválasztókat az Excel rendszerbeállítása adja.
 Az összesítés lekérdezéskor készül, nincs hozzá új tábla vagy adattárolás.
 
+## Devizás kisker áreloszlás és főcsoportok
+
+A devizás kisker árak fejlécében is van **Áreloszlás főcsoportonként** gomb.
+A kiválasztott EUR, CZK, RON vagy PLN pénznemmel nyitja meg a **Devizás kisker
+áreloszlás** oldalt. Ezen a pénznem külön is váltható; ugyanazt a felhasználói
+pénznem-beállítást és árprojektválasztást használja, mint a devizás kisker lista.
+A pénznemváltás törli az előző pénznemhez tartozó árlista- és egyéb táblaszűrőket.
+
+A HUF-ossal azonos összesítési és aktívszín-számítási szabályokat használja,
+mindig a kiválasztott pénznem **végleges normál kiskeráraival** (kézi vagy
+megtartott árral, ha van); nem vált át HUF-ra, és outletet nem kever bele.
+Árprojekt, árlista és főcsoport szerint elkülöníti az árkategóriákat. Az árlisták
+és főcsoportok többválasztós szűrők, az eredmény rendezhető, kereshető és Excelbe
+exportálható. Az ár oszlopfejlécében és az exportban az aktuális pénznem szerepel.
+Lezárt projektek továbbra is csak az Archív megtekintésben látszanak.
+A devizás kisker lista olvasási jogosultsága elegendő; nincs új írási jogosultság.
+
+Az árképzési listákban külön **Főcsoport kód** oszlop is elérhető. A főcsoport
+neve és a többválasztós főcsoportszűrő opciói kóddal együtt, például
+**A12-Női kesztyű** alakban jelennek meg. A kódoszlop is állítható és exportálható;
+a főcsoportnév oszlopában kódra és névre egyaránt lehet keresni. A HUF-os és
+devizás eloszláslisták főcsoportnevei és exportjai is ezt a formát használják.
+
 ## Ellenőrzés
 
 Az árképzési regressziós futás 434 tesztje (3817 assertion) sikeres volt;

@@ -7,6 +7,7 @@ use App\Filament\Support\AdminResourceTable;
 use App\Models\AdminUiPreference;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\ForeignRetailCalculator;
+use Filament\Actions\Action;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 
@@ -81,7 +82,9 @@ class PricingForeignRetailCalculations extends PricingHufRetailCalculations
 
     protected function getHeaderActions(): array
     {
-        return [CalculateForeignRetailAction::make(), CalculateForeignRetailAction::make(all: true), $this->calculateOutletAction(), $this->pricingDecimalPlacesAction()];
+        return [CalculateForeignRetailAction::make(), CalculateForeignRetailAction::make(all: true), $this->calculateOutletAction(), $this->pricingDecimalPlacesAction(),
+            Action::make('priceDistribution')->label('Áreloszlás főcsoportonként')->icon('heroicon-o-chart-bar')
+                ->url(fn () => PricingForeignRetailPriceDistribution::getUrl(['currency' => $this->retailCurrencyCode()]))];
     }
 
     protected function pricingDecimalColumns(): array

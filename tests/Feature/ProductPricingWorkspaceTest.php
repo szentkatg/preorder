@@ -24,6 +24,7 @@ use App\Models\Currency;
 use App\Models\ExchangeRate;
 use App\Models\ItemMainGroup;
 use App\Models\PriceList;
+use App\Models\PriceListItem;
 use App\Models\PricingCalculationError;
 use App\Models\PricingCalculationRow;
 use App\Models\PricingParameter;
@@ -195,6 +196,156 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertDatabaseCount('pricing_calculation_rows', 4);
         $this->assertDatabaseCount('price_list_items', 0);
         $this->assertDatabaseCount('pricing_calculation_errors', 0);
+    }
+
+    public function test_foreign_manual_prices_use_configured_multiplier_not_manual_or_rounded_huf_price(): void
+    {
+        $settings = $this->settings();
+        $settings['data']['manual'][$this->lists['rh']->id.'_0'] = 19990;
+        $settings['data']['manual'][$this->lists['re']->id.'_0'] = 70;
+        $values = app(ProductPricingService::class)->foreignRetailManualPrices($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        // 4596.48 * 4.7 * 1.1 / 400 = 59.409504 -> 59 - .05.
+        $this->assertSame([$this->lists['re']->id.'_0' => '58.95'], $values);
+        $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
+        $this->assertDatabaseCount('pricing_calculation_rows', 4);
+        $this->assertDatabaseCount('price_list_items', 0);
+        $this->assertDatabaseCount('pricing_calculation_errors', 0);
+    }
+
+    public function test_foreign_manual_fill_uses_unsaved_inputs_and_each_target_rounding_rule(): void
+    {
+        $czk = Currency::create(['code' => 'CZK', 'name' => 'Korona', 'active' => true]);
+        ExchangeRate::create(['season_id' => $this->project->season_id, 'currency_id' => $czk->id, 'rate_to_huf' => 16, 'active' => true]);
+        $list = PriceList::create(['code' => 'RC', 'name_hu' => 'CZK kisker', 'type' => 'retail', 'currency_id' => $czk->id, 'active' => true]);
+        PricingRoundingRule::create(['pricing_project_id' => $this->project->id, 'name' => 'CZK', 'price_type' => 'retail',
+            'price_list_id' => $list->id, 'currency_id' => $czk->id, 'round_to' => 100, 'mode' => 'down', 'adjustment' => -1, 'active' => true]);
+        $settings = $this->settings();
+        $settings['data']['purchase_prices'][array_key_first($settings['data']['purchase_prices'])] = '12';
+        $settings['data']['parameters']['list_'.$this->lists['rh']->id] = '5';
+        $settings['data']['parameters']['list_'.$this->lists['re']->id] = '1,2';
+        $settings['data']['manual'][$this->lists['rh']->id.'_0'] = 19990;
+        $values = app(ProductPricingService::class)->foreignRetailManualPrices($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        // Current unsaved cost = 12 * 380 * 1.08 * 1.12 = 5515.776.
+        $this->assertSame('82.95', $values[$this->lists['re']->id.'_0']);
+        // CZK retains its own 1.1 multiplier and rounds down to 100, then subtracts 1.
+        $this->assertSame('1799', $values[$list->id.'_0']);
+        $this->assertCount(2, $values);
+        $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
+    }
+
+    public function test_foreign_manual_fill_rejects_stale_editor_and_rolls_back_on_invalid_rounding(): void
+    {
+        $service = app(ProductPricingService::class);
+        $settings = $this->settings();
+        PricingRoundingRule::where('price_list_id', $this->lists['re']->id)->update(['adjustment' => -1000]);
+        $before = $this->settings();
+        foreach ([$settings, $before] as $input) {
+            try {
+                $service->foreignRetailManualPrices($this->project, $this->product, $input['data'], $input['fingerprint']);
+                $this->fail('Invalid or stale input must not yield manual prices.');
+            } catch (DomainException $exception) {
+                $this->assertNotEmpty($exception->getMessage());
+            }
+            $this->assertSame($before['fingerprint'], $this->settings()['fingerprint']);
+            $this->assertDatabaseCount('pricing_calculation_rows', 4);
+            $this->assertDatabaseCount('pricing_calculation_errors', 0);
+        }
+    }
+
+    public function test_product_editor_displays_published_previous_season_prices_for_each_list(): void
+    {
+        $previousSeason = Season::create(['code' => 'W26', 'name' => 'Tél 26', 'active' => false]);
+        $prior = Product::create(['model_code' => 'OLD', 'name_hu' => 'TESTW26', 'season_id' => $previousSeason->id,
+            'brand_id' => $this->product->brand_id, 'item_main_group_id' => $this->product->item_main_group_id, 'active' => true]);
+        foreach (['rh' => 17990, 're' => 49.95, 'wh' => 7200, 'we' => 20, 'de' => 18] as $key => $value) {
+            PriceListItem::create(['price_list_id' => $this->lists[$key]->id, 'product_id' => $prior->id,
+                'season_id' => $previousSeason->id, 'net_price' => $value]);
+        }
+        $settings = $this->settings();
+        $preview = app(ProductPricingService::class)->preview($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $prices = collect($preview['prices'])->keyBy('list');
+        foreach (['RH' => 17990, 'RE' => 49.95, 'WH' => 7200, 'WE' => 20, 'DE' => 18] as $code => $value) {
+            $this->assertEquals($value, $prices[$code]['previous_season_price']);
+        }
+        $this->assertNull($prices['OH']['previous_season_price']);
+        // Manual pairing overrides the automatic name match; disabling it must not guess a price.
+        $this->product->update(['previous_season_match_override' => true, 'previous_season_product_id' => null]);
+        $settings = $this->settings();
+        $preview = app(ProductPricingService::class)->preview($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertSame([null], array_values(array_unique(array_column($preview['prices'], 'previous_season_price'))));
+        $this->product->update(['previous_season_product_id' => $prior->id]);
+        $this->assertEquals(17990, collect($this->settings()['initial_preview']['prices'])->firstWhere('list', 'RH')['previous_season_price']);
+    }
+
+    public function test_foreign_manual_fill_in_modal_is_preview_only_until_explicit_save(): void
+    {
+        $cost = PricingCalculationRow::where('product_id', $this->product->id)->where('price_type', 'cost')->firstOrFail();
+        $page = Livewire::test(PricingProductWorkspace::class)->mountTableAction('editProductPricing', $cost)
+            ->set('pricingEditor.manual.'.$this->lists['rh']->id.'_0', '19990');
+        $fingerprint = $this->settings()['fingerprint'];
+        $html = $page->instance()->getMountedAction()->getModalContent()->render();
+        $this->assertStringContainsString('Előző szezon ára', $html);
+        $this->assertStringContainsString('wire:click="fillForeignRetailManualPrices"', $html);
+        $page->call('fillForeignRetailManualPrices')->assertHasNoErrors();
+        $this->assertNull($page->instance()->pricingEditorError);
+        $this->assertSame('58.95', $page->instance()->pricingEditor['manual'][$this->lists['re']->id.'_0']);
+        $this->assertSame('19990', $page->instance()->pricingEditor['manual'][$this->lists['rh']->id.'_0']);
+        $this->assertSame($fingerprint, $this->settings()['fingerprint']);
+        $page->callMountedTableAction()->assertHasNoErrors();
+        $foreign = PricingCalculationRow::where('product_id', $this->product->id)->where('price_list_id', $this->lists['re']->id)->sole();
+        $this->assertEquals(58.95, $foreign->manual_price);
+        $this->assertEquals(58.95, $foreign->final_price);
+        $this->assertEquals(54.95, $foreign->calculated_price);
+        $this->assertFalse($foreign->requires_review);
+        $this->assertDatabaseCount('price_list_items', 0);
+        $page->call('fillForeignRetailManualPrices')->assertForbidden();
+    }
+
+    public function test_foreign_manual_fill_uses_the_selected_huf_source_list_multiplier(): void
+    {
+        $source = PriceList::create(['code' => 'RH2', 'name_hu' => 'Másik HUF', 'type' => 'retail',
+            'currency_id' => $this->lists['rh']->currency_id, 'active' => true]);
+        $rule = PricingRoundingRule::where('price_list_id', $this->lists['rh']->id)->sole()->replicate();
+        $rule->price_list_id = $source->id;
+        $rule->name = 'RH2';
+        $rule->save();
+        PricingParameter::create(['pricing_project_id' => $this->project->id, 'parameter_type' => 'retail_multiplier',
+            'scope_type' => 'global', 'price_list_id' => $source->id, 'value' => 3, 'active' => true]);
+        $settings = $this->settings();
+        $settings['data']['sources'][$this->lists['re']->id] = $source->id;
+        $settings['data']['manual'][$source->id.'_0'] = 9990;
+        $values = app(ProductPricingService::class)->foreignRetailManualPrices($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertSame([$this->lists['re']->id.'_0' => '37.95'], $values);
+        $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
+    }
+
+    public function test_foreign_manual_fill_calculates_each_color_from_its_own_cost(): void
+    {
+        $color = Color::create(['product_id' => $this->product->id, 'code' => 'NV', 'name_hu' => 'NAVY', 'active' => true]);
+        $purchase = $this->product->purchasePrices()->firstOrFail()->replicate();
+        $purchase->color_id = $color->id;
+        $purchase->purchase_price = 8;
+        $purchase->save();
+        $settings = $this->settings();
+        $values = app(ProductPricingService::class)->foreignRetailManualPrices($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertSame('58.95', $values[$this->lists['re']->id.'_0']);
+        $this->assertSame('47.95', $values[$this->lists['re']->id.'_'.$color->id]);
+        $this->assertCount(2, $values);
+        $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
+    }
+
+    public function test_failed_manual_fill_preserves_editor_values_and_previous_preview(): void
+    {
+        $retail = PricingCalculationRow::where('product_id', $this->product->id)->where('price_type', 'retail')->firstOrFail();
+        $page = Livewire::test(PricingHufRetailCalculations::class)->call('mountAction', 'productPricing', ['record_id' => $retail->id]);
+        $input = $page->instance()->pricingEditor;
+        $preview = $page->instance()->pricingEditorPreview;
+        PricingParameter::where('parameter_type', 'country_multiplier')->update(['value' => 1.2]);
+        $page->call('fillForeignRetailManualPrices');
+        $this->assertNotNull($page->instance()->pricingEditorError);
+        $this->assertSame($input, $page->instance()->pricingEditor);
+        $this->assertSame($preview, $page->instance()->pricingEditorPreview);
+        $this->assertDatabaseCount('pricing_calculation_rows', 4);
     }
 
     public function test_one_approval_updates_only_selected_product_and_all_prices_are_current(): void
@@ -496,6 +647,7 @@ class ProductPricingWorkspaceTest extends TestCase
         }
         $this->actingAs($user);
         Livewire::test(PricingProductWorkspace::class)->call('refreshProductPricingPreview')->assertForbidden();
+        Livewire::test(PricingProductWorkspace::class)->call('fillForeignRetailManualPrices')->assertForbidden();
     }
 
     public function test_invalid_preview_keeps_editable_fields_and_last_successful_preview(): void

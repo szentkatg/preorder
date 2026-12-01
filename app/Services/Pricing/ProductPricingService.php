@@ -9,6 +9,8 @@ use App\Models\PricingParameter;
 use App\Models\PricingProject;
 use App\Models\PricingRoundingRule;
 use App\Models\Product;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use DomainException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -98,6 +100,38 @@ class ProductPricingService
     public function approve(PricingProject $project, Product $product, array $input, string $fingerprint): array
     {
         return DB::transaction(fn () => $this->apply($project, $product, $input, $fingerprint));
+    }
+
+    /** Fill editor values only: use current unsaved inputs, but never persist the preview. */
+    public function foreignRetailManualPrices(PricingProject $project, Product $product, array $input, string $fingerprint): array
+    {
+        DB::beginTransaction();
+        try {
+            $this->apply($project, $product, $input, $fingerprint);
+            $rows = $this->rows($project, $product)->with('priceList.currency')->get();
+            $manual = [];
+            foreach ($rows->filter(fn ($row) => $row->price_type === 'retail' && $row->priceList?->active
+                && $row->priceList->currency?->active && $row->priceList->currency->code !== 'HUF') as $row) {
+                $source = $rows->firstWhere('id', $row->source_retail_row_id);
+                if (! $source || (float) $source->base_price <= 0 || (float) $source->multiplier <= 0
+                    || (float) $row->multiplier <= 0 || (float) $row->retail_exchange_rate <= 0) {
+                    throw new DomainException($row->priceList->code.': hiányzó bekerülési érték, szorzó vagy árfolyam.');
+                }
+                // Deliberately bypass BOTH the manual and rounded HUF retail price.
+                $unrounded = BigDecimal::of($source->base_price)->multipliedBy($source->multiplier)
+                    ->multipliedBy($row->multiplier)->dividedBy($row->retail_exchange_rate, 12, RoundingMode::HALF_UP)->toFloat();
+                $rule = PricingRoundingRule::findOrFail($row->pricing_rounding_rule_id);
+                $price = app(PricingRoundingService::class)->apply($unrounded, $rule);
+                if (! is_finite($price) || $price <= 0 || $price > 99999999999.9999) {
+                    throw new DomainException($row->priceList->code.': a kerekítés nem pozitív vagy túl nagy árat eredményezett.');
+                }
+                $manual[$row->price_list_id.'_'.$row->color_key] = $this->inputValue((string) $price);
+            }
+
+            return $manual;
+        } finally {
+            DB::rollBack();
+        }
     }
 
     /** Recalculate only: never edit parameters, manual prices or approval statuses. */
@@ -234,7 +268,8 @@ class ProductPricingService
 
     private function pricePreview(PricingProject $project, Product $product): array
     {
-        $rows = $this->rows($project, $product)->with(['color', 'priceList.currency'])->get();
+        $rows = app(PreviousSeasonRetailPriceService::class)->addColumns($this->rows($project, $product), $project->season_id)
+            ->with(['color', 'priceList.currency'])->get();
 
         return $rows->filter(fn ($row) => $row->priceList && $row->price_type !== 'cost')->map(function ($row) use ($rows): array {
             $cost = $rows->where('price_type', 'cost')->firstWhere('color_key', $row->color_key);
@@ -245,7 +280,7 @@ class ProductPricingService
 
             return ['key' => $row->price_list_id.'_'.$row->color_key, 'list' => $row->priceList->code, 'currency' => $row->priceList->currency?->code,
                 'color' => $row->color?->name_hu ?? 'Modell', 'calculated' => $row->calculated_price, 'final' => $row->final_price,
-                'manual' => $row->manual_price, 'status' => $row->status,
+                'manual' => $row->manual_price, 'status' => $row->status, 'previous_season_price' => $row->previous_season_price,
                 'cost_multiplier' => (float) $cost?->final_price > 0 && (float) $rate > 0 ? $final * (float) $rate / (float) $cost->final_price : null,
                 'retail_multiplier' => $row->price_type !== 'retail' && $retail && $final > 0 ? (float) $retail->final_price / $final : null,
                 'wholesale_multiplier' => $row->price_type === 'distributor' && $wholesale && $final > 0 ? (float) $wholesale->final_price / $final : null];

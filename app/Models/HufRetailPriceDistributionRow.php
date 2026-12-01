@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** Read-only projection of the HUF retail calculation rows, not a separate database table. */
+/** Read-only projection of retail calculation rows in one currency, not a separate database table. */
 class HufRetailPriceDistributionRow extends Model
 {
     protected $table = 'pricing_calculation_rows';

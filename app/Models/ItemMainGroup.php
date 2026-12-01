@@ -20,8 +20,8 @@ class ItemMainGroup extends Model
         return $this->translate('name');
     }
 
-    public function codeAndName(): string
+    public function codeAndName(string $separator = ' - '): string
     {
-        return implode(' - ', array_filter([$this->code, $this->name], fn ($value) => filled($value)));
+        return implode($separator, array_filter([$this->code, $this->name], fn ($value) => filled($value)));
     }
 }

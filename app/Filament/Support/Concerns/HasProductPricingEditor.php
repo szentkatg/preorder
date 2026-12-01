@@ -90,7 +90,7 @@ trait HasProductPricingEditor
                     $action->halt();
                 }
                 Notification::make()->title('A termék összes ára mentve és jóváhagyva')->success()->send();
-                unset($this->overviewLists, $this->outletPriceLists, $this->averageRetailMultiplier,
+                unset($this->overviewLists, $this->outletPriceLists, $this->pricingMultiplierAverages, $this->averageRetailMultiplier,
                     $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
                 if ($previousLists !== null && $previousLists !== $this->overviewLists->modelKeys()) {
                     // Newly created price lists add overview columns without resetting filters or pagination.
@@ -149,6 +149,27 @@ trait HasProductPricingEditor
     public function updatedPricingEditor(): void
     {
         $this->refreshProductPricingPreview();
+    }
+
+    public function fillForeignRetailManualPrices(): void
+    {
+        $project = $this->productPricingEditorProject();
+        try {
+            $manual = app(ProductPricingService::class)->foreignRetailManualPrices($project,
+                Product::findOrFail($this->pricingEditorProductId), $this->pricingEditor, $this->pricingEditorFingerprint);
+            $input = $this->pricingEditor;
+            $input['manual'] = array_replace($input['manual'] ?? [], $manual);
+            // Validate the dependent prices before replacing any editor values.
+            $preview = app(ProductPricingService::class)->preview($project,
+                Product::findOrFail($this->pricingEditorProductId), $input, $this->pricingEditorFingerprint);
+            $this->pricingEditor = $input;
+            $this->pricingEditorPreview = $preview;
+            $this->pricingEditorError = null;
+            Notification::make()->title('Devizás kézi kiskerárak kitöltve')->body('Az értékek még nincsenek elmentve.')->success()->send();
+        } catch (DomainException|ValidationException $exception) {
+            $this->pricingEditorError = $exception->getMessage();
+            Notification::make()->title('Nem tölthetők ki a devizás kézi árak')->body($exception->getMessage())->danger()->send();
+        }
     }
 
     public function refreshProductPricingPreview(): void

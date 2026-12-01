@@ -21,6 +21,7 @@ use Filament\Actions\ViewAction;
 use Filament\Notifications\Notification;
 use Filament\Support\Enums\Width;
 use Filament\Tables\Columns\Column;
+use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,22 @@ class AdminResourceTable
         string $modelClass,
         bool $withViewAction = true,
     ): Table {
+        if ($modelClass === PricingCalculationRow::class) {
+            $columns = $table->getColumns();
+            if (isset($columns['product.itemMainGroup.name'])) {
+                $columns['product.itemMainGroup.name']->getStateUsing(fn (PricingCalculationRow $record) => $record->product?->itemMainGroup?->codeAndName('-'));
+                if (! isset($columns['product.itemMainGroup.code'])) {
+                    $ordered = [];
+                    foreach ($columns as $name => $column) {
+                        if ($name === 'product.itemMainGroup.name') {
+                            $ordered[] = TextColumn::make('product.itemMainGroup.code')->label('Főcsoport kód');
+                        }
+                        $ordered[] = $column;
+                    }
+                    $table->columns($ordered);
+                }
+            }
+        }
         AdminTableFilters::configure($table, $modelClass);
         if ($modelClass === PricingCalculationRow::class) {
             PricingWorkflowFilter::configure($table);
@@ -158,6 +175,12 @@ class AdminResourceTable
         $column
             ->sortable()
             ->searchable(isIndividual: true);
+
+        if ($modelClass === PricingCalculationRow::class && $column->getName() === 'product.itemMainGroup.name') {
+            $column->searchable(query: fn (Builder $query, string $search) => $query->whereHas('product.itemMainGroup',
+                fn (Builder $group) => $group->where(fn (Builder $fields) => $fields
+                    ->where('code', 'like', '%'.$search.'%')->orWhere('name', 'like', '%'.$search.'%'))), isIndividual: true);
+        }
 
         if ($modelClass === PricingCalculationRow::class && ($column->getExtraAttributes()['data-pricing-season-purchase-column'] ?? false)) {
             $projection = fn ($livewire) => app(RetailSeasonPurchasePriceComparison::class)->fieldQuery($column->getName(), $livewire->pricingSelectedProject?->season_id);
