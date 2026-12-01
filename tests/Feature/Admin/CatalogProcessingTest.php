@@ -111,6 +111,154 @@ class CatalogProcessingTest extends TestCase
         $this->processor->apply($run->fresh());
     }
 
+    private function uncertainPhoto(CatalogProcessingRun $run, int $ordinal = 0, array $overrides = []): CatalogProcessingItem
+    {
+        $name = 'photo-'.$ordinal.'.jpg';
+        $file = $this->processor->artifact($run, $name);
+        $upload = UploadedFile::fake()->image($name, 20, 20);
+        File::copy($upload->getRealPath(), $file);
+
+        return $this->proposal($run, array_replace(['kind' => 'photos', 'state' => 'missing',
+            'label' => 'Uncertain photo '.$ordinal, 'color_id' => $this->color->id, 'before' => [],
+            'proposal' => ['product_id' => $this->product->id, 'color_id' => $this->color->id,
+                'ordinal' => $ordinal, 'filename' => 'B10024W27_BLACK'.($ordinal ? '_'.$ordinal : '').'.jpg'],
+            'evidence' => ['source' => ['name' => $name], 'method' => 'visual_review', 'score' => 42,
+                'publish_file' => $name, 'publish_sha256' => hash_file('sha256', $file),
+                'preview_file' => $name, 'candidates' => [], 'note' => 'Weak suggestion']], $overrides));
+    }
+
+    public function test_uncertain_photo_targets_can_be_selected_across_pages_but_missing_targets_and_other_kinds_cannot(): void
+    {
+        $run = $this->ready('photos');
+        $ids = [];
+        for ($i = 0; $i < 51; $i++) {
+            $ids[] = (string) $this->uncertainPhoto($run, $i)->id;
+        }
+        $noTarget = $this->uncertainPhoto($run, 51, ['product_id' => null, 'color_id' => null,
+            'proposal' => ['product_id' => null, 'color_id' => null, 'ordinal' => 0, 'filename' => null]]);
+        $metadata = $this->proposal($run, ['state' => 'missing']);
+        $blocked = $this->uncertainPhoto($run, 52, ['state' => 'blocked']);
+        $alreadyApplied = $this->uncertainPhoto($run, 53, ['state' => 'applied']);
+        $noFilename = $this->uncertainPhoto($run, 54, ['proposal' => ['ordinal' => 0, 'filename' => null]]);
+        $invalidOrdinal = $this->uncertainPhoto($run, 55, ['proposal' => ['ordinal' => 1.5, 'filename' => 'invalid.jpg']]);
+        $this->assertSame($ids, $run->items()->pendingCandidates()->get()->filter(fn ($item) => $item->isApplicable())->pluck('id')->map(fn ($id) => (string) $id)->all());
+        $this->assertFalse($noTarget->isApplicable());
+        $this->assertFalse($metadata->isApplicable());
+        $this->assertFalse($blocked->isApplicable());
+        $this->assertFalse($alreadyApplied->isApplicable());
+        $this->assertFalse($noFilename->isApplicable());
+        $this->assertFalse($invalidOrdinal->isApplicable());
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSeeHtml('aria-label="Uncertain photo 0 kijelölése"')
+            ->set('stateFilter', 'missing')->call('selectAll')->assertSet('selected', $ids);
+    }
+
+    public function test_uncertain_photo_requires_explicit_acknowledgement_before_enqueueing(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $this->expectException(ValidationException::class);
+        try {
+            $this->processor->requestApply($this->admin, $run, [$photo->id]);
+        } finally {
+            $this->assertSame('ready', $run->fresh()->status);
+            $this->assertSame('missing', $photo->fresh()->state);
+            Queue::assertNothingPushed();
+        }
+    }
+
+    public function test_uncertain_photo_confirmation_shows_the_count_and_records_the_accepted_selection(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $component = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->set('selected', [(string) $photo->id])->mountAction('apply')->assertActionMounted('apply');
+        $description = (string) $component->instance()->getMountedAction()->getModalDescription();
+        $this->assertStringContainsString('1 kijelölt fotónál nincs biztos találat', $description);
+        $component->callMountedAction()->assertHasNoErrors();
+        $this->assertSame('applying', $run->fresh()->status);
+        $this->assertSame([$photo->id], $run->fresh()->settings['accepted_uncertain_photo_ids']);
+        Queue::assertPushed(ProcessCatalog::class, fn ($job) => $job->apply && $job->runId === $run->id);
+    }
+
+    public function test_partial_uncertain_photo_acceptance_remains_open_and_audits_each_acceptance(): void
+    {
+        $run = $this->ready('photos');
+        $one = $this->uncertainPhoto($run);
+        $two = $this->uncertainPhoto($run, 1);
+        $this->processor->requestApply($this->admin, $run, [$one->id], acceptUncertainPhotos: true);
+        $this->processor->apply($run->fresh());
+        $this->assertSame('ready', $run->fresh()->status, $run->fresh()->error ?? '');
+        $this->assertSame(1, $run->fresh()->summary['last_application']['remaining']);
+        $this->assertSame('missing', $two->fresh()->state);
+        $this->assertSame($this->admin->id, $one->fresh()->evidence['uncertain_acceptance']['user_id']);
+        $this->assertSame(42, $one->fresh()->evidence['uncertain_acceptance']['score']);
+        $this->assertSame('missing', $one->fresh()->evidence['uncertain_acceptance']['original_state']);
+        $this->assertNotEmpty($one->fresh()->evidence['uncertain_acceptance']['at']);
+        $this->assertDatabaseCount('color_images', 0);
+        $this->processor->requestApply($this->admin, $run->fresh(), [$two->id], acceptUncertainPhotos: true);
+        $this->processor->apply($run->fresh());
+        $this->assertSame('applied', $run->fresh()->status, $run->fresh()->error ?? '');
+        $this->assertSame(0, $run->fresh()->summary['last_application']['remaining']);
+        $this->assertFileExists(public_path('product-images/catalog-run-'.$run->id.'/B10024W27_BLACK_1.jpg'));
+        $this->assertDatabaseCount('color_images', 0);
+    }
+
+    public function test_missing_photo_target_cannot_be_accepted_even_with_acknowledgement(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run, 0, ['color_id' => null]);
+        $this->expectException(ValidationException::class);
+        $this->processor->requestApply($this->admin, $run, [$photo->id], acceptUncertainPhotos: true);
+    }
+
+    public function test_worker_rechecks_uncertain_photo_acknowledgement_and_target_before_publishing(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $this->processor->requestApply($this->admin, $run, [$photo->id], acceptUncertainPhotos: true);
+        $run->refresh()->update(['settings' => array_replace($run->settings, ['accepted_uncertain_photo_ids' => []])]);
+        $this->processor->apply($run->fresh());
+        $this->assertSame('ready', $run->fresh()->status);
+        $this->assertStringContainsString('elfogadása', $run->fresh()->error);
+        $this->assertSame('missing', $photo->fresh()->state);
+        $this->assertNull($photo->fresh()->applied);
+        $this->assertFileDoesNotExist(public_path('product-images/catalog-run-'.$run->id.'/B10024W27_BLACK.jpg'));
+    }
+
+    public function test_uncertain_photo_acceptance_still_checks_the_target_scope(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $outside = $this->product->replicate();
+        $outside->model_code = 'OUTSIDE';
+        $outside->season_id = Season::create(['code' => 'W28', 'name' => 'Next', 'active' => true])->id;
+        $outside->save();
+        $photo->update(['product_id' => $outside->id]);
+        $this->processor->requestApply($this->admin, $run, [$photo->id], acceptUncertainPhotos: true);
+        $this->processor->apply($run->fresh());
+        $this->assertSame('ready', $run->fresh()->status);
+        $this->assertNull($photo->fresh()->applied);
+        $this->assertFileDoesNotExist(public_path('product-images/catalog-run-'.$run->id.'/B10024W27_BLACK.jpg'));
+    }
+
+    public function test_review_permission_does_not_allow_uncertain_photo_acceptance(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $reviewer = User::factory()->create();
+        $role = Role::findOrCreate('uncertain-photo-reviewer', 'web');
+        $role->givePermissionTo('Process:Catalog');
+        $reviewer->assignRole($role);
+        $this->expectException(AuthorizationException::class);
+        try {
+            $this->processor->requestApply($reviewer, $run, [$photo->id], acceptUncertainPhotos: true);
+        } finally {
+            $this->assertSame('ready', $run->fresh()->status);
+            $this->assertSame('missing', $photo->fresh()->state);
+        }
+    }
+
     private function metadataItem(CatalogProcessingRun $run, array $metadata): CatalogProcessingItem
     {
         (new \ReflectionMethod(CatalogProcessor::class, 'metadataProposals'))->invoke($this->processor, $run,

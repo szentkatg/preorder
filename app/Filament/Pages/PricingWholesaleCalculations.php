@@ -8,7 +8,6 @@ use App\Filament\Support\AdminResourceTable;
 use App\Filament\Support\Concerns\HasPricingVatComparison;
 use App\Models\AdminUiPreference;
 use App\Models\PricingCalculationRow;
-use App\Services\Pricing\PricingMultiplierAverage;
 use App\Services\Pricing\WholesaleCalculator;
 use Filament\Tables\Table;
 use Livewire\Attributes\Computed;
@@ -73,17 +72,23 @@ class PricingWholesaleCalculations extends PricingHufRetailCalculations
     #[Computed]
     public function averageRetailMultiplier(): ?float
     {
-        return PricingMultiplierAverage::calculate($this->getFilteredTableQuery(),
-            'CASE WHEN base_price > 0 THEN base_price ELSE NULL END', 'COALESCE(manual_price, retained_price, calculated_price)');
+        return $this->pricingMultiplierAverages['filtered']['retail'] ?? null;
     }
 
     #[Computed]
     public function averageNetNetMultiplier(): ?float
     {
-        $vat = $this->wholesaleVatPercent();
-        $average = $this->averageRetailMultiplier;
+        return $this->pricingMultiplierAverages['filtered']['net_net'] ?? null;
+    }
 
-        return $vat === null || $average === null ? null : $average / (1 + $vat / 100);
+    protected function pricingMultiplierExpressions(): array
+    {
+        $vat = $this->wholesaleVatPercent();
+
+        return ['retail' => ['CASE WHEN base_price > 0 THEN base_price ELSE NULL END', 'COALESCE(manual_price, retained_price, calculated_price)'],
+            'net_net' => $vat === null ? null : [
+                'CASE WHEN base_price > 0 THEN base_price / '.json_encode(1 + $vat / 100, JSON_PRESERVE_ZERO_FRACTION).' ELSE NULL END',
+                'COALESCE(manual_price, retained_price, calculated_price)']];
     }
 
     protected function pricingPreferencePrefix(): string

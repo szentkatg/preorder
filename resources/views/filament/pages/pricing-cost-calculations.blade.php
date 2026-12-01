@@ -48,6 +48,9 @@
         </div>
         <div class="rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-600 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300">
             {{ $this->pricingWorkspaceDescription() }}
+            @if (method_exists($this, 'syncPricingAverageSelection'))
+                A szorzók felett: kék = Teljes lista, zöld = Szűrt lista, lila = Kijelölt sorok; mindhárom értékkel súlyozott átlag, a lapozástól függetlenül.
+            @endif
             A jobb felső oszlopkezelővel ki/be kapcsolhatók és átrendezhetők az oszlopok,
             az oszlopszélességek a fejléc jobb szélén húzással állíthatók,
             @if (method_exists($this, 'openCostDetails') || method_exists($this, 'openPricingDetails'))
@@ -111,6 +114,9 @@
     </div>
 
     @include('filament.pricing.cost-grid-interactions')
+    @if (method_exists($this, 'syncPricingAverageSelection'))
+        @include('filament.pricing.multiplier-averages')
+    @endif
 
     @include('filament.pricing.resizable-columns-styles')
 

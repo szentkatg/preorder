@@ -115,6 +115,9 @@ trait HasPricingProjectContext
 
     protected function clearPricingContextInteractions(): void
     {
+        if (method_exists($this, 'resetPricingAverageSelection')) {
+            $this->resetPricingAverageSelection();
+        }
         if ($this->mountedActions) {
             $this->unmountAction();
         }
@@ -129,6 +132,7 @@ trait HasPricingProjectContext
 
     protected function refreshPricingContextTable(): void
     {
+        unset($this->pricingMultiplierAverages);
         unset($this->outletPriceLists);
         unset($this->pricingSelectedProject);
         if (method_exists($this, 'loadPricingDecimalPlaces')) {

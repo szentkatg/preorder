@@ -32,7 +32,7 @@ trait HasPricingVatComparison
         $preference = AdminUiPreference::firstOrNew(['user_id' => auth()->id(), 'preference_key' => 'pricing_wholesale_display']);
         $preference->value = array_replace($preference->value ?? [], ['eur_vat_percent' => $this->eurVatPercent]);
         $preference->save();
-        unset($this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
+        unset($this->pricingMultiplierAverages, $this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
         AdminResourceTable::refreshPreservingState($this);
     }
 

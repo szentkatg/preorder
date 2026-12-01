@@ -1,5 +1,28 @@
 # Kisker, nagyker és disztribútori árkalkuláció
 
+## Cél beszerzési ár és háromféle fejlécátlag
+
+- A cél beszerzési ár a végleges kiskerárból számolódik (manuális, majd megtartott,
+  végül kalkulált ár). Kézi átírás nélkül is csökkentett célárat jelez, ha a kerekítés
+  miatt a tényleges szorzó kisebb a kalkulációs szorzónál. A HUF kiskeráras listában,
+  a részletezésben és a teljes áráttekintésben ugyanaz a szabály érvényesül.
+- Képlet: `eredeti beszerzési ár × végleges kiskerár / (bekerülési érték × elvárt szorzó)`.
+  Az eredeti beszerzési árnál soha nem magasabb, és a beszerzési ár pénznemében,
+  négy tizedesre lefelé kerekített érték. A lealkudandó ár továbbra is piros.
+- Minden eddigi fejlécátlag helyén három, két tizedesre kijelzett mutató szerepel:
+  **kék Teljes**, **zöld Szűrt**, **lila Kijelölt**. Mindhárom az osztandók
+  összegének és az osztók összegének hányadosa, nem a sorszorzók számtani átlaga.
+- A Teljes az aktuális árprojekt/pénznem tételeit veszi alapul, megtartva a
+  kiválasztott árlistát is. A termék-, státusz- és keresési szűkítéseket nem veszi
+  figyelembe. A Szűrt a teljes találati halmazt, a Kijelölt ennek kijelölt sorait
+  számolja, lapozástól függetlenül. Kijelölés hiányában a Kijelölt értéke „-”.
+- A HUF és devizás kisker, nagyker és disztribútori listák szorzóinál egyaránt
+  elérhető. A devizás bekerülési szorzó a mentett árfolyamot és HUF bekerülési
+  alapot, a nettó/nettó mutató a felhasználó ÁFA-beállítását használja.
+- A kijelölés változása csak a fejlécátlagokat kéri le, a teljes táblázatot nem
+  rendereli újra. Az átlagkérés nem módosítja a tömeges művelet kijelölését;
+  későn visszaérő válasz másik szűrés/projekt fejlécét nem írhatja felül.
+
 ## Manuális HUF kisker árak vágólapról (2026-11-23)
 
 A HUF kisker árak fejlécében a **Manuális árak vágólapról** művelet

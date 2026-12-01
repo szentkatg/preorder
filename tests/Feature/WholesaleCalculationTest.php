@@ -84,6 +84,21 @@ class WholesaleCalculationTest extends TestCase
         app(ForeignRetailCalculationService::class)->recalculate($this->project, $this->retailHuf, $this->retailEur);
     }
 
+    public function test_selected_wholesale_multipliers_follow_currency_and_user_vat(): void
+    {
+        $this->calculate();
+        $row = $this->row();
+        $page = Livewire::test(PricingWholesaleCalculations::class)->call('syncPricingAverageSelection', [$row->id], [], false);
+        $values = $page->instance()->pricingMultiplierAverages;
+        $this->assertEqualsWithDelta((float) $row->base_price / (float) $row->final_price, $values['selected']['retail'], .0000001);
+        $this->assertEqualsWithDelta((float) $row->base_price / 1.27 / (float) $row->final_price, $values['selected']['net_net'], .0000001);
+        $page->call('selectWholesaleCurrency', 'EUR')->call('setEurVatPercent', 25);
+        $euro = $this->row($this->eur);
+        $page->call('syncPricingAverageSelection', [$euro->id], [], false);
+        $this->assertEqualsWithDelta((float) $euro->base_price / 1.25 / (float) $euro->final_price,
+            $page->instance()->pricingMultiplierAverages['selected']['net_net'], .0000001);
+    }
+
     private function calculate(): array
     {
         return app(WholesaleCalculationService::class)->recalculate($this->project);

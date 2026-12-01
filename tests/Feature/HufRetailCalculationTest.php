@@ -719,8 +719,8 @@ class HufRetailCalculationTest extends TestCase
     {
         $row = new PricingCalculationRow(['base_price' => 100, 'multiplier' => 2,
             'purchase_price' => 10, 'calculated_price' => 199]);
-        $this->assertSame('10.0000', $row->target_purchase_price);
-        $this->assertFalse($row->needsPurchasePriceNegotiation());
+        $this->assertSame('9.9500', $row->target_purchase_price);
+        $this->assertTrue($row->needsPurchasePriceNegotiation());
         $row->manual_price = 150;
         $this->assertSame('7.5000', $row->target_purchase_price);
         $this->assertTrue($row->needsPurchasePriceNegotiation());
@@ -733,7 +733,10 @@ class HufRetailCalculationTest extends TestCase
         $row->retained_price = 150;
         $this->assertSame('7.5000', $row->target_purchase_price);
         $row->retained_price = null;
+        $this->assertSame('9.9500', $row->target_purchase_price);
+        $row->calculated_price = 210;
         $this->assertSame('10.0000', $row->target_purchase_price);
+        $this->assertFalse($row->needsPurchasePriceNegotiation());
 
         $row->base_price = 460;
         $row->multiplier = 4.7;

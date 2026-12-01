@@ -322,10 +322,10 @@ class CatalogProcessor
         });
     }
 
-    public function requestApply(User $user, CatalogProcessingRun $run, array $ids): void
+    public function requestApply(User $user, CatalogProcessingRun $run, array $ids, bool $acceptUncertainPhotos = false): void
     {
         $this->authorize($user, true);
-        DB::transaction(function () use ($run, $ids, $user) {
+        DB::transaction(function () use ($run, $ids, $user, $acceptUncertainPhotos) {
             CatalogProcessingBatch::whereKey($run->batch_id)->lockForUpdate()->firstOrFail();
             if ($run->batch->runs()->whereIn('status', ['queued', 'running', 'applying'])->exists()) {
                 $this->invalid('Ebben a munkamenetben már folyamatban van egy művelet.');
@@ -334,11 +334,15 @@ class CatalogProcessor
             $this->assertReady($run);
             $ids = array_values(array_unique(array_map('intval', $ids)));
             $items = $run->items()->whereIn('id', $ids)->get();
-            if (! $ids || $items->count() !== count($ids) || $items->contains(fn ($i) => ! in_array($i->state, ['proposed', 'review'], true))) {
+            if (! $ids || $items->count() !== count($ids) || $items->contains(fn ($i) => ! $i->isApplicable())) {
                 $this->invalid('Csak az adott futás érvényes, kijelölt javaslatai alkalmazhatók.');
             }
+            $uncertainIds = $items->filter(fn ($item) => $item->isUncertainPhotoWithTarget())->pluck('id')->all();
+            if ($uncertainIds && ! $acceptUncertainPhotos) {
+                $this->invalid('A kijelölt fotók között nincs biztos találat státuszú párosítás is van. Ellenőrizze és külön erősítse meg az elfogadást.');
+            }
             $run->update(['status' => 'applying', 'applied_by' => $user->id,
-                'settings' => array_replace($run->settings, ['selected_ids' => $ids])]);
+                'settings' => array_replace($run->settings, ['selected_ids' => $ids, 'accepted_uncertain_photo_ids' => $uncertainIds])]);
         });
         ProcessCatalog::dispatch($run->id, true)->onConnection('catalog_processing')->onQueue('catalog-processing');
     }
@@ -357,6 +361,10 @@ class CatalogProcessor
                 $this->assertContext($run->batch);
                 $this->files->verifyBatch($run->batch);
                 $items = $run->items()->whereIn('id', $run->settings['selected_ids'])->lockForUpdate()->get();
+                if ($items->count() !== count(array_unique($run->settings['selected_ids'])) || $items->contains(fn ($item) => ! $item->isApplicable()
+                    || ($item->isUncertainPhotoWithTarget() && ! in_array($item->id, $run->settings['accepted_uncertain_photo_ids'] ?? [], true)))) {
+                    $this->invalid('A kijelölt javaslatok megváltoztak vagy hiányzik a bizonytalan fotópárosítás elfogadása.');
+                }
                 $names = [];
                 foreach ($items as $item) {
                     if ($item->kind === 'metadata') {
@@ -393,7 +401,12 @@ class CatalogProcessor
                         }
                         $relative = 'product-images/catalog-run-'.$run->id.'/'.$name;
                         $this->publishFile($destination, $relative);
-                        $item->update(['applied' => ['image_url' => $relative, 'sha256' => hash_file('sha256', $destination)], 'state' => 'applied']);
+                        $evidence = $item->evidence;
+                        if ($item->isUncertainPhotoWithTarget()) {
+                            $evidence['uncertain_acceptance'] = ['user_id' => $user->id, 'at' => now()->toIso8601String(),
+                                'original_state' => $item->state, 'score' => $evidence['score'] ?? null];
+                        }
+                        $item->update(['applied' => ['image_url' => $relative, 'sha256' => hash_file('sha256', $destination)], 'state' => 'applied', 'evidence' => $evidence]);
                     } elseif ($item->kind === 'pages') {
                         Gate::forUser($user)->authorize('update', $catalog);
                         $this->assertSame($item->before, $catalog->only(['pdf_file', 'image_folder', 'page_offset']));
@@ -430,7 +443,8 @@ class CatalogProcessor
                         $item->update(['applied' => $this->imageValues($image), 'state' => 'applied']);
                     }
                 }
-                $remaining = $run->items()->whereIn('state', ['proposed', 'review'])->count();
+                $remaining = $run->items()->pendingCandidates()->get(['id', 'kind', 'state', 'product_id', 'color_id', 'proposal'])
+                    ->filter(fn ($item) => $item->isApplicable())->count();
                 $summary = $run->summary ?? [];
                 $summary['last_application'] = ['at' => now()->toIso8601String(), 'user_id' => $user->id,
                     'count' => $items->count(), 'remaining' => $remaining, 'ids' => $items->pluck('id')->all()];

@@ -10,7 +10,6 @@ use App\Models\AdminUiPreference;
 use App\Models\PriceList;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\DistributorComparison;
-use App\Services\Pricing\PricingMultiplierAverage;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Computed;
@@ -116,14 +115,16 @@ class PricingDistributorCalculations extends PricingHufRetailCalculations
     #[Computed]
     public function averageDistributorNetNetMultiplier(): ?float
     {
-        $vat = $this->wholesaleVatPercent();
-        if ($vat === null) {
-            return null;
-        }
+        return $this->pricingMultiplierAverages['filtered']['distributor'] ?? null;
+    }
 
-        return PricingMultiplierAverage::calculate($this->getFilteredTableQuery(),
+    protected function pricingMultiplierExpressions(): array
+    {
+        $vat = $this->wholesaleVatPercent();
+
+        return ['distributor' => $vat === null ? null : [
             'CASE WHEN base_price > 0 THEN base_price / '.json_encode(1 + $vat / 100, JSON_PRESERVE_ZERO_FRACTION).' ELSE NULL END',
-            DistributorComparison::sql('distributor_final_price', $this->selectedDistributorPriceList?->id));
+            DistributorComparison::sql('distributor_final_price', $this->selectedDistributorPriceList?->id)]];
     }
 
     public function retailCurrencyCode(): string

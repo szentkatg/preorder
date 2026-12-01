@@ -601,6 +601,21 @@ class ForeignRetailCalculationTest extends TestCase
         $this->assertSame(4.0, $page->instance()->averageCostBasedMultiplier);
     }
 
+    public function test_foreign_retail_selection_shows_both_country_and_cost_weighted_multipliers(): void
+    {
+        $this->calculate();
+        $row = $this->retail();
+        $page = Livewire::test(PricingForeignRetailCalculations::class)
+            ->call('syncPricingAverageSelection', [$row->id], [], false);
+        $values = $page->instance()->pricingMultiplierAverages;
+        $this->assertEqualsWithDelta((float) $row->final_price / (float) $row->base_price, $values['selected']['retail'], .0000001);
+        $this->assertEqualsWithDelta((float) $row->final_price * (float) $row->retail_exchange_rate / (float) $this->source->base_price,
+            $values['selected']['cost'], .0000001);
+        $page->call('selectRetailCurrency', 'CZK');
+        $this->assertNull($page->instance()->pricingMultiplierAverages['selected']['cost']);
+        $this->assertNull($page->instance()->pricingMultiplierAverages['filtered']['retail']);
+    }
+
     public function test_cost_multiplier_handles_invalid_inputs_and_mismatched_sources_consistently_in_sql(): void
     {
         $this->calculate();

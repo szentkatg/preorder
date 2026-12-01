@@ -179,7 +179,7 @@ trait HasPricingGridInteractions
     protected function refreshPricingGrid(): void
     {
         unset($this->outletPriceLists);
-        unset($this->averageRetailMultiplier, $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
+        unset($this->pricingMultiplierAverages, $this->averageRetailMultiplier, $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
         AdminResourceTable::refreshPreservingState($this);
     }
 

@@ -7,7 +7,6 @@ use App\Filament\Support\AdminResourceTable;
 use App\Models\AdminUiPreference;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\ForeignRetailCalculator;
-use App\Services\Pricing\PricingMultiplierAverage;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 
@@ -65,9 +64,14 @@ class PricingForeignRetailCalculations extends PricingHufRetailCalculations
     #[Computed]
     public function averageCostBasedMultiplier(): ?float
     {
-        return PricingMultiplierAverage::calculate($this->getFilteredTableQuery(),
+        return $this->pricingMultiplierAverages['filtered']['cost'] ?? null;
+    }
+
+    protected function pricingMultiplierExpressions(): array
+    {
+        return parent::pricingMultiplierExpressions() + ['cost' => [
             'CASE WHEN retail_exchange_rate > 0 THEN COALESCE(manual_price, retained_price, calculated_price) * retail_exchange_rate ELSE NULL END',
-            PricingCalculationRow::costBasedMultiplierBaseSql());
+            PricingCalculationRow::costBasedMultiplierBaseSql()]];
     }
 
     protected function pricingPreferencePrefix(): string

@@ -31,7 +31,7 @@ trait HasIncrementalPricingGrid
     {
         abort_unless(static::canAccess(), 403);
         Gate::authorize('viewAny', PricingCalculationRow::class);
-        unset($this->averageRetailMultiplier, $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier,
+        unset($this->pricingMultiplierAverages, $this->averageRetailMultiplier, $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier,
             $this->averageDistributorNetNetMultiplier);
         $this->flushCachedTableRecords();
         $table = $this->getTable();
@@ -54,7 +54,8 @@ trait HasIncrementalPricingGrid
         foreach ($columns as $name => $column) {
             $attributes = $column->getExtraHeaderAttributes();
             if (array_key_exists('data-pricing-average-multiplier', $attributes)) {
-                $headers[$name] = array_intersect_key($attributes, array_flip(['data-pricing-average-multiplier', 'aria-description']));
+                $headers[$name] = array_intersect_key($attributes, array_flip(['data-pricing-average-multiplier', 'data-pricing-average-total',
+                    'data-pricing-average-filtered', 'data-pricing-average-selected', 'aria-description']));
             }
         }
         $this->dispatch('pricing-grid-refreshed', componentId: $this->getId(), rows: $rows, headers: $headers);

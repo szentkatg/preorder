@@ -31,13 +31,13 @@ class WholesaleCalculationsTable
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'calculation_multiplier', 6, true, '')),
             TextColumn::make('wholesale_multiplier')->label('Tényleges nagyker szorzó')->numeric()->placeholder('-')
                 ->getStateUsing(fn (PricingCalculationRow $record) => $record->effective_wholesale_multiplier)
-                ->extraHeaderAttributes(fn ($livewire) => self::averageAttributes($livewire->averageRetailMultiplier))
+                ->extraHeaderAttributes(fn ($livewire) => $livewire->pricingMultiplierHeaderAttributes('retail'))
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'wholesale_multiplier', 6, true, ''))
                 ->tooltip('Bruttó kisker ár ÷ végleges nettó nagyker ár. A kerekítés és a manuális ár hatásával.'),
             TextColumn::make('net_net_multiplier')->label('Nettó/nettó szorzó')->numeric()->placeholder('-')
                 ->getStateUsing(fn (PricingCalculationRow $record, $livewire) => $record->effective_wholesale_multiplier !== null && $livewire->wholesaleVatPercent() !== null
                     ? $record->effective_wholesale_multiplier / (1 + $livewire->wholesaleVatPercent() / 100) : null)
-                ->extraHeaderAttributes(fn ($livewire) => self::averageAttributes($livewire->averageNetNetMultiplier))
+                ->extraHeaderAttributes(fn ($livewire) => $livewire->pricingMultiplierHeaderAttributes('net_net'))
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'net_net_multiplier', 6, true, ''))
                 ->tooltip('Bruttó kisker ár ÷ (1 + ÁFA% / 100) ÷ végleges nettó nagyker ár. Az ÁFA csak összehasonlító beállítás.'),
             $shared['unrounded_price']->label('Kerekítés előtti nettó '.$currency),
@@ -46,11 +46,5 @@ class WholesaleCalculationsTable
             $shared['final_price']->label('Végleges nettó nagyker '.$currency), $shared['requires_review'], $shared['status'],
             $shared['pricing_operations'],
         ]);
-    }
-
-    private static function averageAttributes(?float $value): array
-    {
-        return ['data-pricing-average-multiplier' => 'Átlag: '.($value === null ? '-' : number_format($value, 2, ',', ' ')),
-            'aria-description' => 'Értékkel súlyozott szorzó: osztandók összege / osztók összege a teljes szűrt találati halmazon'];
     }
 }

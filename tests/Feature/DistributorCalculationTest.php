@@ -109,6 +109,22 @@ class DistributorCalculationTest extends TestCase
         return PricingCalculationRow::where('price_type', 'distributor')->where('price_list_id', ($list ?? $this->target)->id)->firstOrFail();
     }
 
+    public function test_distributor_selected_average_uses_the_selected_wholesale_source_rows_and_vat(): void
+    {
+        $this->calculate();
+        $source = $this->source();
+        $price = $this->row();
+        $page = Livewire::test(PricingDistributorCalculations::class)->call('setEurVatPercent', 20)
+            ->call('syncPricingAverageSelection', [$source->id], [], false);
+        $this->assertEqualsWithDelta((float) $source->base_price / 1.2 / (float) $price->final_price,
+            $page->instance()->pricingMultiplierAverages['selected']['distributor'], .0000001);
+        $page->call('setEurVatPercent', 25);
+        $this->assertEqualsWithDelta((float) $source->base_price / 1.25 / (float) $price->final_price,
+            $page->instance()->pricingMultiplierAverages['selected']['distributor'], .0000001);
+        $page->call('syncPricingAverageSelection', [], [], false);
+        $this->assertNull($page->instance()->pricingMultiplierAverages['selected']['distributor']);
+    }
+
     private function calculate(): array
     {
         return app(DistributorCalculationService::class)->recalculate($this->project, $this->target->id);

@@ -106,7 +106,8 @@ class CatalogProcessing extends Page
     public function selectAll(): void
     {
         $this->selected = $this->run()->items()->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))
-            ->whereIn('state', ['proposed', 'review'])->pluck('id')->map(fn ($id) => (string) $id)->all();
+            ->pendingCandidates()->get(['id', 'kind', 'state', 'product_id', 'color_id', 'proposal'])
+            ->filter(fn ($item) => $item->isApplicable())->pluck('id')->map(fn ($id) => (string) $id)->all();
     }
 
     public function clearSelection(): void
@@ -154,9 +155,15 @@ class CatalogProcessing extends Page
             ->visible(fn () => auth('web')->user()?->can('Apply:Catalog'))
             ->disabled(fn () => ! $this->selected || ! $this->runId || ! $this->reviewable($this->run()))
             ->requiresConfirmation()->modalHeading('Alkalmazzuk a kijelölt változásokat?')
-            ->modalDescription('Csak a kijelölt javaslatok érvényesülnek. A fotóátnevezés nem írja át a képhivatkozásokat; ahhoz a 4. műveletet is el kell végezni. A partneroldali láthatóság nem változik.')
+            ->modalDescription(function (): string {
+                $uncertain = $this->run()->items()->whereIn('id', $this->selected)
+                    ->where('kind', 'photos')->where('state', 'missing')->count();
+
+                return ($uncertain ? 'FIGYELEM: '.$uncertain.' kijelölt fotónál nincs biztos találat. Az elfogadás a javasolt modell/szín párosítást használja. Csak akkor folytassa, ha ellenőrizte ezeket. ' : '')
+                    .'Csak a kijelölt javaslatok érvényesülnek. A fotóátnevezés nem írja át a képhivatkozásokat; ahhoz a 4. műveletet is el kell végezni. A partneroldali láthatóság nem változik.';
+            })
             ->action(function (): void {
-                app(CatalogProcessor::class)->requestApply(auth('web')->user(), $this->run(), $this->selected);
+                app(CatalogProcessor::class)->requestApply(auth('web')->user(), $this->run(), $this->selected, acceptUncertainPhotos: true);
                 $this->selected = [];
                 Notification::make()->warning()->title('A módosítások mentése folyamatban van')
                     ->body('Az adatokat a sikeres befejezésről szóló visszajelzés után ellenőrizze.')->send();

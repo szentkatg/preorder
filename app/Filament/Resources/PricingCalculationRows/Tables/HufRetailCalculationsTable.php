@@ -59,7 +59,7 @@ class HufRetailCalculationsTable
             TextColumn::make('multiplier')->label($currency === 'HUF' ? 'Kisker szorzó' : 'Országszorzó (kerekítés után)')
                 ->getStateUsing(fn (PricingCalculationRow $record) => $record->effective_multiplier)
                 ->extraAttributes(['data-pricing-derived-multiplier' => true])
-                ->extraHeaderAttributes(fn ($livewire) => self::multiplierAverageAttributes($livewire->averageRetailMultiplier))
+                ->extraHeaderAttributes(fn ($livewire) => $livewire->pricingMultiplierHeaderAttributes('retail'))
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'multiplier', 6, true, ''))
                 ->icon(fn (PricingCalculationRow $record) => self::differenceIcon($record))
                 ->iconColor(fn (PricingCalculationRow $record) => self::differenceColor($record))
@@ -71,8 +71,7 @@ class HufRetailCalculationsTable
             TextColumn::make('cost_based_multiplier')->label('Bekerülési szorzó')->visible($currency !== 'HUF')
                 ->numeric()->placeholder('-')
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'cost_based_multiplier', 6, true, ''))
-                ->extraHeaderAttributes(fn ($livewire) => self::multiplierAverageAttributes($livewire->averageCostBasedMultiplier,
-                    'Értékkel súlyozott bekerülési szorzó: osztandók összege / osztók összege a teljes szűrt találati halmazon'))
+                ->extraHeaderAttributes(fn ($livewire) => $livewire->pricingMultiplierHeaderAttributes('cost'))
                 ->tooltip('Végleges devizás kisker ár × a kalkuláció mentett árfolyama ÷ a hozzá tartozó HUF kisker sor bekerülési alapja. Hiányzó vagy nem pozitív bekerülési értéknél/árfolyamnál nincs szorzó.'),
             TextColumn::make('calculation_multiplier')->label('Kalkulációs szorzó')
                 ->getStateUsing(fn (PricingCalculationRow $record) => $record->multiplier === null ? null : (float) $record->multiplier)
@@ -94,7 +93,7 @@ class HufRetailCalculationsTable
                     ? '-' : $livewire->formatPricingDecimal($state, 'target_purchase_price').' '.($record->purchaseCurrency?->code ?? ''))
                 ->color(fn (PricingCalculationRow $record) => $record->needsPurchasePriceNegotiation() ? 'danger' : null)
                 ->tooltip(fn (PricingCalculationRow $record) => 'Eredeti besz. ár: '.self::formatPrice($record->purchase_price)
-                    .' '.($record->purchaseCurrency?->code ?? '').'. Célár = eredeti besz. ár × végleges kisker ár / (bekerülési érték × kalkulációs szorzó). Csak manuális/megtartott árnál számolunk csökkentést, felfelé nem módosítunk.'),
+                    .' '.($record->purchaseCurrency?->code ?? '').'. Célár = eredeti besz. ár × végleges kisker ár / (bekerülési érték × kalkulációs szorzó). A kerekítés miatt csökkent szorzónál is számolunk célárat, felfelé nem módosítunk.'),
             IconColumn::make('requires_review')->label('Felülvizsgálandó')->boolean()
                 ->trueColor('danger')
                 ->falseColor('success'),
@@ -163,13 +162,6 @@ class HufRetailCalculationsTable
         }
 
         return $columns;
-    }
-
-    private static function multiplierAverageAttributes(?float $average, string $description = 'Értékkel súlyozott szorzó: osztandók összege / osztók összege a teljes szűrt találati halmazon'): array
-    {
-        $formatted = $average === null ? '-' : number_format($average, 2, ',', ' ');
-
-        return ['data-pricing-average-multiplier' => 'Átlag: '.$formatted, 'aria-description' => $description.': '.$formatted];
     }
 
     public static function approvalStatusSelect(): Select

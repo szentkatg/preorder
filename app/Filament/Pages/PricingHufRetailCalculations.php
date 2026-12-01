@@ -8,12 +8,12 @@ use App\Filament\Support\AdminResourceTable;
 use App\Filament\Support\Concerns\HasHufRetailClipboardImport;
 use App\Filament\Support\Concerns\HasOutletPricing;
 use App\Filament\Support\Concerns\HasPricingGridInteractions;
+use App\Filament\Support\Concerns\HasPricingMultiplierAverages;
 use App\Filament\Support\Concerns\HasPricingProjectContext;
 use App\Filament\Support\Concerns\HasPricingTablePreferences;
 use App\Filament\Support\Concerns\HasProductPricingEditor;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\PreviousSeasonRetailPriceService;
-use App\Services\Pricing\PricingMultiplierAverage;
 use App\Services\Pricing\RetailSeasonPurchasePriceComparison;
 use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Filament\Actions\Action;
@@ -33,6 +33,7 @@ class PricingHufRetailCalculations extends Page implements HasTable
         canAccess as protected canAccessUsingPagePermission;
     }
     use HasPricingGridInteractions;
+    use HasPricingMultiplierAverages;
     use HasPricingProjectContext;
     use HasPricingTablePreferences, InteractsWithTable {
         HasPricingTablePreferences::loadTableColumnsFromSession insteadof InteractsWithTable;
@@ -85,8 +86,12 @@ class PricingHufRetailCalculations extends Page implements HasTable
     #[Computed]
     public function averageRetailMultiplier(): ?float
     {
-        return PricingMultiplierAverage::calculate($this->getFilteredTableQuery(),
-            'COALESCE(manual_price, retained_price, calculated_price)', 'base_price');
+        return $this->pricingMultiplierAverages['filtered']['retail'] ?? null;
+    }
+
+    protected function pricingMultiplierExpressions(): array
+    {
+        return ['retail' => ['COALESCE(manual_price, retained_price, calculated_price)', 'base_price']];
     }
 
     protected function pricingPreferencePrefix(): string

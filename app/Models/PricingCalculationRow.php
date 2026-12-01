@@ -60,7 +60,6 @@ class PricingCalculationRow extends Model
             ? 'CAST(('.$scaled.') AS INTEGER)' : 'FLOOR('.$scaled.')';
 
         return 'CASE WHEN '.$purchase.' IS NULL OR '.$purchase.' < 0 THEN NULL'
-            .' WHEN '.$manual.' IS NULL AND '.$retained.' IS NULL THEN '.$purchase
             .' WHEN '.$base.' IS NULL OR '.$base.' <= 0 OR '.$multiplier.' IS NULL OR '.$multiplier.' <= 0 OR '.$price.' <= 0 THEN NULL'
             .' WHEN '.$price.' >= '.$base.' * '.$multiplier.' THEN '.$purchase.' ELSE '.$rounded.' / 10000.0 END';
     }
@@ -357,11 +356,7 @@ class PricingCalculationRow extends Model
         if ($this->purchase_price === null || (float) $this->purchase_price < 0) {
             return null;
         }
-        if ($this->manual_price === null && $this->retained_price === null) {
-            return $this->purchase_price;
-        }
-
-        $price = $this->manual_price ?? $this->retained_price;
+        $price = $this->manual_price ?? $this->retained_price ?? $this->calculated_price;
         if ($this->base_price === null || (float) $this->base_price <= 0
             || $this->multiplier === null || (float) $this->multiplier <= 0 || (float) $price <= 0) {
             return null;

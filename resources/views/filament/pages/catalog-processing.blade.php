@@ -101,6 +101,9 @@
             @if($run->summary['warnings'] ?? [])
                 <details class="catalog-box"><summary>Feldolgozási figyelmeztetések ({{ count($run->summary['warnings']) }})</summary>@foreach($run->summary['warnings'] as $warning)<p>{{ $warning }}</p>@endforeach</details>
             @endif
+            @if($run->operation === 'photos' && $this->reviewable($run))
+                <p class="catalog-note">A „Nincs biztos találat” státuszú fotók is kijelölhetők és tömegesen elfogadhatók, ha van modell- és színjavaslatuk. A megerősítés külön figyelmeztet ezekre. Modell/szín nélküli fotónál előbb a „Javaslat javítása” gombbal adja meg a párosítást.</p>
+            @endif
             @if($run->operation === 'metadata' && ($run->summary['contents'] ?? []))
                 <details class="catalog-box"><summary>Felismert tartalomjegyzék – nyomtatott oldalszámok szerint</summary>
                     <p class="catalog-note">A tartalomjegyzék hibás oldalszámait nem toljuk el automatikusan. Ellenőrizze a besorolást; a termék javaslata kézzel javítható. A csoport a következő kezdőoldal előtti lapig érvényes.</p>
@@ -133,7 +136,7 @@
                     <table><thead><tr><th style="width:30px">Kijelölés</th><th>Termék / forrás</th><th>Jelenlegi érték / fotó</th><th>Javaslat / katalógusbeli fotó</th><th>Állapot, ellenőrzés</th><th>Művelet</th></tr></thead><tbody>
                         @forelse($items as $item)
                             <tr wire:key="catalog-item-{{ $item->id }}">
-                                <td>@if($this->reviewable($run) && in_array($item->state,['proposed','review']))<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
+                                <td>@if($this->reviewable($run) && $item->isApplicable())<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
                                 <td>{{ $item->label }}</td>
                                 <td>
                                     @if($item->kind === 'photos')

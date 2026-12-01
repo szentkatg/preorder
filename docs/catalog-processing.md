@@ -41,8 +41,13 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 - Ismeretlen fájlnévnél a katalógusban szereplő képek megjelenése, a közeli
   modellkódok és színnevek alapján ajánl párosítást. A 0–100 érték heurisztikus
   hasonlóság, **nem valószínűség vagy bizonyított egyezés**.
-- Gyenge (85 alatti) képi találat nem jelölhető ki közvetlenül: előbb kézzel
-  meg kell adni/megerősíteni a modellt és színt a „Javaslat javítása” ablakban.
+- Gyenge (85 alatti), „Nincs biztos találat” státuszú képi találat is kijelölhető
+  és tömegesen elfogadható, ha van modell- és színjavaslata. A megerősítő ablak
+  megmutatja a bizonytalan fotók számát, és figyelmeztet az ellenőrzésre.
+  A „Minden szűrt javaslat kijelölése” ezeket is kijelöli, a lapozástól függetlenül.
+  Modell/szín nélküli fotó nem alkalmazható: előbb a „Javaslat javítása” ablakban
+  kell megadni a párosítást. A gyenge találat elfogadása felhasználóval,
+  időponttal és eredeti pontszámmal naplózódik, az eredeti felismerés megmarad.
 - Több nézet, hasonló fazon, apró színeltérés, összetett elrendezés vagy a PDF-ben
   nem szereplő fotó téves javaslatot is eredményezhet. Ellenőrzés kötelező.
 - Bélyegképek és a legközelebbi képi jelöltek láthatók. Kézzel módosítható a
@@ -70,6 +75,11 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
   Ha a felismerhető lábléc és a katalógus oldaleltolása ütközik, az alkalmazás
   blokkolt: rendezze az oldaleltolást a Katalógusok törzsben, majd hozzon létre
   új munkamenetet. A program nem változtatja meg automatikusan az oldaleltolást.
+  Az „Oldal eltérés” értéke = fizikai PDF-oldalszám − nyomtatott oldalszám;
+  például a PDF 10. lapján nyomtatott 8 esetén **2**. Ellenőrizze több oldalon.
+  Ha a régi munkamenetben van még elfogadandó fotópárosítás, azt az eltolás
+  módosítása előtt fejezze be. Az új PDF-es munkamenethez nem kell újra fotókat
+  feltölteni, a már elfogadott fotócsomagok továbbra is használhatók.
 - A csoportot a szöveges tartalomjegyzék nyomtatott kezdőoldalai alapján ajánlja,
   a következő kezdőoldal előttig. **A hibás tartalomjegyzéket nem értelmezi át
   PDF-oldalszámként és nem javítja automatikus eltolással.** Az előnézetben látszik

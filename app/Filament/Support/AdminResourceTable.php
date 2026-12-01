@@ -116,6 +116,9 @@ class AdminResourceTable
     /** Rebuild dynamic columns/queries without Filament resetTable() clearing the filters. */
     public static function refreshPreservingState(HasTable $livewire): void
     {
+        if (method_exists($livewire, 'pricingMultiplierAverages')) {
+            unset($livewire->pricingMultiplierAverages);
+        }
         $livewire->bootedInteractsWithTable();
         $livewire->flushCachedTableRecords();
     }
