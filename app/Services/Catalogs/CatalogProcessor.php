@@ -26,7 +26,7 @@ class CatalogProcessor
     public const OPERATIONS = [
         'validation' => '0. Modellkódok ismétlődésének ellenőrzése',
         'photos' => '1. Termékfotók párosítása és átnevezése',
-        'metadata' => '2. Katalógusoldalak és terméksorrend ellenőrzése',
+        'metadata' => '2. Katalógusoldalak, csoportok, sorrend és exkluzivitás',
         'pages' => '3. Oldalankénti JPG-k készítése',
         'urls' => '4. Fotóhivatkozások ellenőrzése és frissítése',
     ];
@@ -130,6 +130,7 @@ class CatalogProcessor
             } else {
                 $request = ['operation' => $run->operation, 'pdf' => $this->files->path($batch->pdf_path),
                     'output' => $directory, 'dpi' => $run->settings['dpi'],
+                    'page_offset' => $batch->context['page_offset'],
                     'max_pages' => config('catalog-processing.max_pages'), 'max_pixels' => config('catalog-processing.max_pixels'),
                     'max_output_bytes' => config('catalog-processing.max_output_bytes'),
                     'products' => $products->map(fn ($p) => ['id' => $p->id, 'model_code' => $p->model_code, 'name' => $p->name_hu,
@@ -154,6 +155,8 @@ class CatalogProcessor
             $run->update(['status' => 'ready', 'finished_at' => now(), 'summary' => [
                 'total' => $run->items()->count(), 'page_count' => $result['page_count'] ?? null,
                 'duplicates' => $result['duplicates'] ?? [], 'checked_models' => $products->count(),
+                'matched_models' => $result['matched_models'] ?? null, 'text_characters' => $result['text_characters'] ?? null,
+                'contents' => $result['contents'] ?? [],
                 'warnings' => array_slice($result['warnings'] ?? [], 0, 100)]]);
         } catch (\Throwable $exception) {
             $run->items()->delete();
@@ -178,13 +181,21 @@ class CatalogProcessor
             if (! $product) {
                 continue;
             }
-            $page = $row['page'] === null ? null : $row['page'] - $run->batch->context['page_offset'];
-            $proposal = ['catalog_page' => $page, 'catalog_sort' => $row['sort']];
+            $metadata = $row['metadata'] ?? [];
+            $page = $metadata['catalog_page'] ?? ($row['page'] === null ? null : $row['page'] - $run->batch->context['page_offset']);
             $before = $this->productValues($product);
-            $state = $page === null ? 'missing' : (count($row['hits']) > 1 || $page <= 0 ? 'review' : ($before == $proposal ? 'unchanged' : 'proposed'));
+            $proposal = array_replace($before, ['catalog_page' => $page, 'catalog_sort' => $row['sort']]);
+            if ($metadata['group'] ?? null) {
+                $proposal['catalog_group_name_hu'] = $metadata['group']['name'];
+                $proposal['catalog_group_sort'] = (int) $metadata['group']['sort'];
+            }
+            if (in_array($metadata['exclusivity']['status'] ?? null, ['recognized', 'empty'], true)) {
+                $proposal['exclusivity'] = $metadata['exclusivity']['value'];
+            }
+            $state = $page === null ? 'missing' : (count($row['hits']) > 1 || $page <= 0 || ($metadata['issues'] ?? []) ? 'review' : ($before == $proposal ? 'unchanged' : 'proposed'));
             $run->items()->create(['kind' => 'metadata', 'product_id' => $product->id,
                 'label' => $product->model_code.' – '.$product->name_hu, 'state' => $state,
-                'before' => $before, 'proposal' => $proposal, 'evidence' => ['hits' => $row['hits'],
+                'before' => $before, 'proposal' => $proposal, 'evidence' => ['hits' => $row['hits'], 'metadata' => $metadata,
                     'note' => 'A sorrend oldalonként fentről lefelé, balról jobbra értelmezett javaslat, 10-es lépésekkel. Több előfordulásnál ellenőrzés szükséges.']]);
         }
     }
@@ -280,15 +291,23 @@ class CatalogProcessor
             ]]), -100);
             if ($item->kind === 'metadata') {
                 $values = validator($data, ['catalog_page' => 'required|integer|min:1|max:10000',
-                    'catalog_sort' => 'required|integer|min:0|max:100000'])->validate();
-                $this->products($run->batch)->findOrFail($item->product_id);
+                    'catalog_sort' => 'required|integer|min:0|max:100000',
+                    'catalog_group_name_hu' => 'sometimes|nullable|string|max:255',
+                    'catalog_group_sort' => 'sometimes|required|integer|min:0|max:100000',
+                    'exclusivity' => 'sometimes|nullable|string|max:100'])->validate();
+                $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
                 $pdfPage = (int) $values['catalog_page'] + $run->batch->context['page_offset'];
                 if ($run->summary['page_count'] ?? null) {
                     if ($pdfPage < 1 || $pdfPage > $run->summary['page_count']) {
                         $this->invalid('A megadott katalógusoldal az oldaleltolással együtt a PDF-en kívülre mutat.');
                     }
                 }
-                $item->update(['proposal' => array_map('intval', $values), 'state' => 'proposed', 'evidence' => $evidence]);
+                $values = $this->metadataValues($values);
+                // Old previews only snapshot page/sort. Newly edited fields get a
+                // baseline now; never refresh an existing stale-data snapshot.
+                $before = array_replace($this->productValues($product, array_keys($values)), $item->before);
+                $evidence['manual_metadata'] = true;
+                $item->update(['before' => $before, 'proposal' => array_replace($item->proposal, $values), 'state' => 'proposed', 'evidence' => $evidence]);
             } elseif ($item->kind === 'photos') {
                 $values = validator($data, ['product_id' => 'required|integer', 'color_id' => 'required|integer',
                     'ordinal' => 'required|integer|min:0|max:999'])->validate();
@@ -343,12 +362,19 @@ class CatalogProcessor
                     if ($item->kind === 'metadata') {
                         $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
                         Gate::forUser($user)->authorize('update', $product);
-                        $this->assertSame($item->before, $this->productValues($product));
+                        $this->assertSame($item->before, $this->productValues($product, array_keys($item->before)));
+                        if ($item->evidence['metadata']['page_mapping_conflict'] ?? false) {
+                            $this->invalid('A nyomtatott oldalszám nem egyezik az oldaleltolással. Javítsa a katalógus oldaleltolását és készítsen új munkamenetet.');
+                        }
                         if (! isset($item->proposal['catalog_page'], $item->proposal['catalog_sort']) || $item->proposal['catalog_page'] < 1) {
                             $this->invalid('Hiányzó vagy érvénytelen oldalszám.');
                         }
-                        $product->update($item->proposal);
-                        $item->update(['applied' => $this->productValues($product), 'state' => 'applied']);
+                        $proposal = $this->metadataValues($item->proposal);
+                        if (array_diff_key($item->before, $proposal) || array_diff_key($proposal, $item->before)) {
+                            $this->invalid('A javaslat és az előnézeti mentés mezői eltérnek. Készítsen új előnézetet.');
+                        }
+                        $product->update($proposal);
+                        $item->update(['applied' => $this->productValues($product, array_keys($proposal)), 'state' => 'applied']);
                     } elseif ($item->kind === 'photos') {
                         $product = $this->products($run->batch)->findOrFail($item->product_id);
                         $color = $product->colors()->findOrFail($item->color_id);
@@ -430,8 +456,8 @@ class CatalogProcessor
                 if ($item->kind === 'metadata') {
                     $product = $this->products($run->batch)->lockForUpdate()->findOrFail($item->product_id);
                     Gate::forUser($user)->authorize('update', $product);
-                    $this->assertSame($item->applied, $this->productValues($product));
-                    $product->update($item->before);
+                    $this->assertSame($item->applied, $this->productValues($product, array_keys($item->applied)));
+                    $product->update($this->metadataValues($item->before));
                 } elseif ($item->kind === 'pages') {
                     Gate::forUser($user)->authorize('update', $catalog);
                     $this->assertSame($item->applied, $catalog->only(['pdf_file', 'image_folder', 'page_offset']));
@@ -507,10 +533,28 @@ class CatalogProcessor
         $this->assertSame($batch->context, $this->context($batch->catalog()->firstOrFail()));
     }
 
-    private function productValues(Product $product): array
+    private function productValues(Product $product, ?array $keys = null): array
     {
-        return ['catalog_page' => $product->catalog_page === null ? null : (int) $product->catalog_page,
-            'catalog_sort' => $product->catalog_sort === null ? null : (int) $product->catalog_sort];
+        $values = ['catalog_page' => $product->catalog_page === null ? null : (int) $product->catalog_page,
+            'catalog_sort' => $product->catalog_sort === null ? null : (int) $product->catalog_sort,
+            'catalog_group_name_hu' => $product->catalog_group_name_hu,
+            'catalog_group_sort' => (int) $product->catalog_group_sort, 'exclusivity' => $product->exclusivity];
+
+        return $keys === null ? $values : array_intersect_key($values, array_flip($keys));
+    }
+
+    private function metadataValues(array $values): array
+    {
+        $result = [];
+        foreach (['catalog_page', 'catalog_sort', 'catalog_group_name_hu', 'catalog_group_sort', 'exclusivity'] as $key) {
+            if (array_key_exists($key, $values)) {
+                $result[$key] = in_array($key, ['catalog_page', 'catalog_sort', 'catalog_group_sort'], true)
+                    ? ($values[$key] === null ? null : (int) $values[$key])
+                    : (blank($values[$key]) ? null : trim($values[$key]));
+            }
+        }
+
+        return $result;
     }
 
     private function imageValues(ColorImage $image): array

@@ -44,12 +44,14 @@
                 <div class="catalog-box" role="status">A feltöltött forrásokat törölték. A napló megmaradt; új feldolgozáshoz töltsön fel új munkamenetet.</div>
             @endif
             @if($validation)
-                <div class="catalog-box" role="status" style="border-color:{{ ($validation->summary['duplicates'] ?? []) || $validation->status === 'failed' ? '#dc2626' : '#16a34a' }}">
+                <div class="catalog-box" role="status" style="border-color:{{ ($validation->summary['duplicates'] ?? []) || $validation->status === 'failed' || ($validation->summary['matched_models'] ?? null) === 0 ? '#dc2626' : '#16a34a' }}">
                     <strong>Feltöltött katalógus modellkód-ellenőrzése</strong>
                     @if(in_array($validation->status, ['queued','running']))
                         <p>Az ellenőrzés háttérben folyamatban van. Várja meg a befejezést.</p>
                     @elseif($validation->status === 'failed')
                         <p class="catalog-warning">Az ellenőrzés nem fejeződött be: {{ $validation->error }}</p>
+                    @elseif(($validation->summary['matched_models'] ?? null) === 0)
+                        <p class="catalog-warning">Nem találtunk törzsbeli modellkódot; ez nem igazolja, hogy a katalógus hibátlan. Ellenőrizze a szezont, márkát és rendelőlaptípust. Képként mentett PDF helyett szöveget megőrző változat szükséges.</p>
                     @elseif($validation->summary['duplicates'] ?? [])
                         <p class="catalog-warning">Ismétlődő vagy ütköző modellkódot találtunk. Ellenőrizze, hogy nem több különböző modell kapta-e ugyanazt a kódot. A szándékos ismétlés is megjelenik itt.</p>
                         <table><thead><tr><th>Modellkód</th><th>Törzsbeli modellnév</th><th>Előfordulások</th><th>PDF-oldalak</th></tr></thead><tbody>
@@ -99,6 +101,14 @@
             @if($run->summary['warnings'] ?? [])
                 <details class="catalog-box"><summary>Feldolgozási figyelmeztetések ({{ count($run->summary['warnings']) }})</summary>@foreach($run->summary['warnings'] as $warning)<p>{{ $warning }}</p>@endforeach</details>
             @endif
+            @if($run->operation === 'metadata' && ($run->summary['contents'] ?? []))
+                <details class="catalog-box"><summary>Felismert tartalomjegyzék – nyomtatott oldalszámok szerint</summary>
+                    <p class="catalog-note">A tartalomjegyzék hibás oldalszámait nem toljuk el automatikusan. Ellenőrizze a besorolást; a termék javaslata kézzel javítható. A csoport a következő kezdőoldal előtti lapig érvényes.</p>
+                    <table><thead><tr><th>TOC PDF-oldal</th><th>Nyomtatott kezdőoldal</th><th>Katalóguscsoport</th><th>Csoportsorrend</th></tr></thead><tbody>
+                    @foreach($run->summary['contents'] as $entry)<tr><td>{{ $entry['toc_pdf_page'] }}</td><td>{{ $entry['start'] }}</td><td>{{ $entry['name'] ?? 'Index / mérettáblázat – nem termékcsoport' }} @if($entry['ambiguous'])<strong class="catalog-warning">Ütköző tartalomjegyzék</strong>@endif</td><td>{{ $entry['sort'] }}</td></tr>@endforeach
+                    </tbody></table>
+                </details>
+            @endif
             <div class="catalog-toolbar">
                 <label>Állapot <select wire:model.live="stateFilter"><option value="">Minden állapot</option>@foreach(['proposed','review','missing','unchanged','blocked','diagnostic','applied','rolled_back'] as $state)<option value="{{ $state }}">{{ static::stateLabel($state) }}</option>@endforeach</select></label>
                 @if($this->reviewable($run) && $run->operation !== 'validation')
@@ -136,6 +146,9 @@
                                         {{ implode(', ', $item->evidence['names'] ?? []) }}
                                     @elseif($item->kind === 'metadata')
                                         Oldal: {{ $item->before['catalog_page'] ?? '—' }}; sorrend: {{ $item->before['catalog_sort'] ?? '—' }}
+                                        @if(array_key_exists('catalog_group_name_hu', $item->before))
+                                            <p>Csoport: {{ $item->before['catalog_group_name_hu'] ?? '—' }} ({{ $item->before['catalog_group_sort'] ?? 0 }})</p><p>Exkluzivitás: {{ $item->before['exclusivity'] ?? '—' }}</p>
+                                        @endif
                                     @elseif($item->kind === 'pages')
                                         Mappa: {{ $item->before['image_folder'] }}
                                     @else
@@ -154,7 +167,17 @@
                                         Előfordulás: {{ $item->evidence['occurrences'] }}; PDF-oldalak: {{ implode(', ', array_unique(array_column($item->evidence['hits'], 'page'))) }}
                                     @elseif($item->kind === 'metadata')
                                         Oldal: {{ $item->proposal['catalog_page'] ?? '—' }}; sorrend: {{ $item->proposal['catalog_sort'] ?? '—' }}
+                                        @if(array_key_exists('catalog_group_name_hu', $item->proposal))
+                                            <p>Csoport: <strong>{{ $item->proposal['catalog_group_name_hu'] ?? '—' }}</strong> ({{ $item->proposal['catalog_group_sort'] ?? 0 }})</p><p>Exkluzivitás: <strong>{{ $item->proposal['exclusivity'] ?? '—' }}</strong></p>
+                                        @endif
                                         @if($item->evidence['hits'])<p class="catalog-note">PDF-oldalak: {{ implode(', ', array_unique(array_column($item->evidence['hits'],'page'))) }}</p>@endif
+                                        @if($item->evidence['metadata'] ?? [])
+                                            <p class="catalog-note">Oldalszám forrása: {{ $item->evidence['metadata']['page_source'] === 'footer' ? 'nyomtatott lábléc' : 'beállított oldaleltolás (ellenőrizendő)' }}.</p>
+                                            @if(($item->evidence['metadata']['footer']['number'] ?? null) !== null)<p class="catalog-note">Felismert nyomtatott oldalszám: {{ $item->evidence['metadata']['footer']['number'] }}.</p>@endif
+                                            @if($item->evidence['metadata']['group'] ?? null)<p class="catalog-note">Tartalomjegyzék: {{ $item->evidence['metadata']['group']['toc_pdf_page'] }}. PDF-oldal; kezdőoldal: {{ $item->evidence['metadata']['group']['start'] }}.</p>@endif
+                                            @foreach($item->evidence['metadata']['issues'] ?? [] as $issue)<p class="catalog-warning">{{ $issue }}</p>@endforeach
+                                        @endif
+                                        @if($item->evidence['manual_metadata'] ?? false)<p class="catalog-note">Kézzel javított javaslat; a felismerés forrásadatai megmaradtak.</p>@endif
                                     @elseif($item->kind === 'pages')
                                         {{ $item->proposal['page_count'] }} JPG, {{ $item->evidence['dpi'] }} DPI
                                         @if(!isset($run->summary['cleanup']))<details><summary>Oldalképek ellenőrzése</summary><div class="catalog-toolbar">@foreach($item->evidence['pages'] as $page)<a href="{{ route('admin.catalog-processing.image',[$item,'page'=>$page['page']]) }}" target="_blank" rel="noopener">{{ $page['page'] }}. oldal</a>@endforeach</div></details>@endif
@@ -179,8 +202,18 @@
     <x-filament::modal id="catalog-proposal-edit" width="2xl" x-on:modal-closed.window="if ($event.detail.id === 'catalog-proposal-edit' && $wire.isEditing) $wire.closeEditor()">
         <x-slot name="heading">Javaslat javítása</x-slot>
         <form wire:submit="saveItem" class="catalog-workbench">
+            @if($errors->any())<div class="catalog-warning" role="alert">@foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach</div>@endif
             @if($run?->operation === 'metadata')
-                <div class="catalog-edit"><label for="proposal-page">Katalógusoldal</label><input id="proposal-page" type="number" min="1" wire:model="edit.catalog_page" required><label for="proposal-sort">Termék sorrendje</label><input id="proposal-sort" type="number" min="0" wire:model="edit.catalog_sort" required></div>
+                <div class="catalog-edit">
+                    <label for="proposal-page">Nyomtatott katalógusoldal</label><input id="proposal-page" type="number" min="1" wire:model="edit.catalog_page" required>
+                    <label for="proposal-sort">Termék sorrendje</label><input id="proposal-sort" type="number" min="0" wire:model="edit.catalog_sort" required>
+                    @if(array_key_exists('catalog_group_name_hu', $edit))
+                        <label for="proposal-group">Katalóguscsoport</label><input id="proposal-group" type="text" maxlength="255" wire:model="edit.catalog_group_name_hu">
+                        <label for="proposal-group-sort">Csoport sorrendje</label><input id="proposal-group-sort" type="number" min="0" wire:model="edit.catalog_group_sort" required>
+                        <label for="proposal-exclusivity">Exkluzivitás</label><select id="proposal-exclusivity" wire:model="edit.exclusivity"><option value="">Üres – nincs jelölés</option><option value="Normál AH">Normál AH – ACTIVE</option><option value="Normál TC">Normál TC – CASUAL</option>@if(!empty($edit['exclusivity']) && !in_array($edit['exclusivity'], ['Normál AH','Normál TC']))<option value="{{ $edit['exclusivity'] }}">{{ $edit['exclusivity'] }} (meglévő érték)</option>@endif</select>
+                    @endif
+                </div>
+                <p class="catalog-note">A mentés csak a javaslatot módosítja. A törzs a kijelölt javaslatok alkalmazásakor frissül. Az oldaleltolás ütközését a katalógustörzsben kell rendezni, majd új munkamenetet készíteni.</p>
             @elseif($run?->operation === 'photos')
                 <div class="catalog-edit">
                     <label for="proposal-product">Termék</label><select id="proposal-product" wire:model.live="edit.product_id" required><option value="">Válasszon…</option>@foreach($products as $product)<option value="{{ $product->id }}">{{ $product->model_code }} – {{ $product->name_hu }}</option>@endforeach</select>

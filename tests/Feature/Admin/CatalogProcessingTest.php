@@ -111,6 +111,152 @@ class CatalogProcessingTest extends TestCase
         $this->processor->apply($run->fresh());
     }
 
+    private function metadataItem(CatalogProcessingRun $run, array $metadata): CatalogProcessingItem
+    {
+        (new \ReflectionMethod(CatalogProcessor::class, 'metadataProposals'))->invoke($this->processor, $run,
+            ['products' => [['product_id' => $this->product->id, 'page' => 4, 'sort' => 20,
+                'hits' => [['page' => 4, 'box' => [10, 20, 100, 30]]], 'metadata' => $metadata]]],
+            collect([$this->product->fresh()]));
+
+        return $run->items()->latest('id')->firstOrFail();
+    }
+
+    public function test_new_metadata_snapshots_apply_and_rollback_all_five_fields(): void
+    {
+        $this->product->update(['catalog_group_name_hu' => 'OLD', 'catalog_group_sort' => 5, 'exclusivity' => 'Egyedi']);
+        $run = $this->ready();
+        $item = $this->metadataItem($run, ['catalog_page' => 4, 'page_source' => 'footer', 'issues' => [],
+            'group' => ['name' => "MEN'S SHOES", 'sort' => 40, 'toc_pdf_page' => 1, 'start' => 4],
+            'exclusivity' => ['status' => 'recognized', 'value' => 'Normál AH']]);
+        $this->assertCount(5, $item->before);
+        $this->assertSame('proposed', $item->state);
+        $this->assertSame('OLD', $this->product->fresh()->catalog_group_name_hu);
+        $this->apply($run, [$item->id]);
+        $this->assertSame('applied', $run->fresh()->status, $run->fresh()->error ?? '');
+        $this->assertDatabaseHas('products', ['id' => $this->product->id, 'catalog_page' => 4,
+            'catalog_sort' => 20, 'catalog_group_name_hu' => "MEN'S SHOES", 'catalog_group_sort' => 40,
+            'exclusivity' => 'Normál AH', 'visible_to_partners' => false]);
+        $this->assertCount(5, $item->fresh()->applied);
+        $this->processor->rollback($this->admin, $run->fresh());
+        $this->assertDatabaseHas('products', ['id' => $this->product->id, 'catalog_page' => 2,
+            'catalog_sort' => 10, 'catalog_group_name_hu' => 'OLD', 'catalog_group_sort' => 5, 'exclusivity' => 'Egyedi']);
+    }
+
+    public function test_no_badge_clears_exclusivity_but_ambiguous_metadata_preserves_existing_values(): void
+    {
+        $this->product->update(['catalog_group_name_hu' => 'OLD', 'catalog_group_sort' => 5, 'exclusivity' => 'Normál TC']);
+        $run = $this->ready();
+        $item = $this->metadataItem($run, ['group' => null, 'exclusivity' => ['status' => 'empty', 'value' => null],
+            'issues' => ['Nincs csoport.']]);
+        $this->assertNull($item->proposal['exclusivity']);
+        $this->assertSame('OLD', $item->proposal['catalog_group_name_hu']);
+        $this->assertSame(5, $item->proposal['catalog_group_sort']);
+        $this->assertSame('review', $item->state);
+        $this->apply($run, [$item->id]);
+        $this->assertNull($this->product->fresh()->exclusivity);
+        $this->processor->rollback($this->admin, $run->fresh());
+        $other = $this->metadataItem($this->ready(), ['group' => null,
+            'exclusivity' => ['status' => 'ambiguous', 'value' => null], 'issues' => ['Ütköző címkék.']]);
+        $this->assertSame('Normál TC', $other->proposal['exclusivity']);
+        $this->assertSame('OLD', $other->proposal['catalog_group_name_hu']);
+    }
+
+    public function test_new_metadata_stale_group_or_exclusivity_cannot_be_overwritten(): void
+    {
+        foreach (['catalog_group_name_hu' => 'Kézi csoport', 'catalog_group_sort' => 55, 'exclusivity' => 'Kézi jelölés'] as $field => $value) {
+            $run = $this->ready();
+            $item = $this->metadataItem($run, []);
+            $this->product->refresh()->update([$field => $value]);
+            $this->apply($run, [$item->id]);
+            $this->assertStringContainsString('megváltoztak', $run->fresh()->error);
+            $this->assertSame($value, $this->product->fresh()->getAttribute($field));
+            $this->assertNull($item->fresh()->applied);
+        }
+    }
+
+    public function test_extended_metadata_rollback_does_not_overwrite_a_later_exclusivity_change(): void
+    {
+        $run = $this->ready();
+        $item = $this->metadataItem($run, ['exclusivity' => ['status' => 'recognized', 'value' => 'Normál TC']]);
+        $this->apply($run, [$item->id]);
+        $this->assertSame('applied', $run->fresh()->status);
+        $this->product->refresh()->update(['exclusivity' => 'Later manual change']);
+        $this->expectException(ValidationException::class);
+        try {
+            $this->processor->rollback($this->admin, $run->fresh());
+        } finally {
+            $this->assertSame('Later manual change', $this->product->fresh()->exclusivity);
+            $this->assertSame('applied', $item->fresh()->state);
+        }
+    }
+
+    public function test_metadata_editor_enforces_string_lengths_and_valid_pdf_page(): void
+    {
+        $run = $this->ready();
+        $run->update(['summary' => ['page_count' => 10]]);
+        $item = $this->metadataItem($run, []);
+        foreach ([['catalog_group_name_hu' => str_repeat('x', 256)], ['exclusivity' => str_repeat('x', 101)],
+            ['catalog_group_sort' => -1], ['catalog_page' => 11]] as $invalid) {
+            try {
+                $this->processor->editItem($this->admin, $item, array_replace($item->proposal, $invalid));
+                $this->fail('Invalid metadata must not be accepted.');
+            } catch (ValidationException) {
+                $this->assertSame($item->proposal, $item->fresh()->proposal);
+            }
+        }
+    }
+
+    public function test_printed_footer_offset_conflict_blocks_apply_even_after_manual_edit(): void
+    {
+        $run = $this->ready();
+        $item = $this->metadataItem($run, ['page_mapping_conflict' => true]);
+        $this->processor->editItem($this->admin, $item, ['catalog_page' => 4, 'catalog_sort' => 20]);
+        $this->apply($run, [$item->id]);
+        $this->assertStringContainsString('oldaleltolással', $run->fresh()->error);
+        $this->assertSame(2, $this->product->fresh()->catalog_page);
+        $this->assertNull($item->fresh()->applied);
+    }
+
+    public function test_manual_metadata_editor_can_correct_group_and_badge_without_changing_the_master(): void
+    {
+        $run = $this->ready();
+        $item = $this->metadataItem($run, []);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->call('editItem', $item->id)->assertSeeHtml('id="proposal-group"')->assertSeeHtml('id="proposal-exclusivity"')
+            ->set('edit.catalog_group_name_hu', "WOMEN'S DENIM")->set('edit.catalog_group_sort', 30)
+            ->set('edit.exclusivity', 'Normál TC')->call('saveItem')->assertHasNoErrors();
+        $this->assertSame("WOMEN'S DENIM", $item->fresh()->proposal['catalog_group_name_hu']);
+        $this->assertSame(30, $item->fresh()->proposal['catalog_group_sort']);
+        $this->assertSame('Normál TC', $item->fresh()->proposal['exclusivity']);
+        $this->assertNull($this->product->fresh()->exclusivity);
+        $this->assertTrue($item->fresh()->evidence['manual_metadata']);
+        $this->assertCount(1, $item->fresh()->evidence['edits']);
+    }
+
+    public function test_extending_a_legacy_preview_keeps_its_original_stale_snapshot(): void
+    {
+        $run = $this->ready();
+        $item = $this->proposal($run);
+        $this->product->update(['catalog_page' => 99, 'exclusivity' => 'Existing']);
+        $this->processor->editItem($this->admin, $item, ['catalog_page' => 4, 'catalog_sort' => 20,
+            'catalog_group_name_hu' => 'NEW', 'catalog_group_sort' => 10, 'exclusivity' => 'Normál AH', 'active' => false]);
+        $this->assertSame(2, $item->fresh()->before['catalog_page']);
+        $this->assertSame('Existing', $item->fresh()->before['exclusivity']);
+        $this->assertArrayNotHasKey('active', $item->fresh()->proposal);
+        $this->apply($run, [$item->id]);
+        $this->assertStringContainsString('megváltoztak', $run->fresh()->error);
+        $this->assertSame(99, $this->product->fresh()->catalog_page);
+    }
+
+    public function test_zero_pdf_matches_is_not_reported_as_successful_duplicate_validation(): void
+    {
+        $run = $this->ready('validation');
+        $run->update(['summary' => ['checked_models' => 10, 'matched_models' => 0, 'duplicates' => []]]);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSee('ez nem igazolja, hogy a katalógus hibátlan')
+            ->assertDontSee('nem találtunk ismétlődést a PDF-ben');
+    }
+
     public function test_upload_and_start_only_create_private_preview_work_and_use_a_non_sync_queue(): void
     {
         $run = $this->processor->start($this->admin, $this->batch, 'metadata');
@@ -504,7 +650,9 @@ class CatalogProcessingTest extends TestCase
     {
         $run = $this->ready();
         for ($i = 0; $i < 51; $i++) {
-            $this->proposal($run);
+            $this->metadataItem($run, ['catalog_page' => 4, 'page_source' => 'footer', 'issues' => [],
+                'group' => ['name' => "MEN'S SHOES", 'sort' => 20, 'toc_pdf_page' => 1, 'start' => 4],
+                'exclusivity' => ['status' => 'recognized', 'value' => 'Normál AH']]);
         }
         $run->update(['summary' => ['last_application' => ['count' => 3, 'remaining' => 51]]]);
         Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)

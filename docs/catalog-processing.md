@@ -54,20 +54,49 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 - Jóváhagyás után új verziózott fotócsomag készül; ZIP-ben letölthető.
   **A `color_images` tábla ekkor még nem változik.** A 4. művelet kapcsolja be.
 
-### 2. Katalógusoldal és terméksorrend
+### 2. Katalógusoldal, csoport, sorrend és exkluzivitás
 
 - A modellkód szóköz/kötőjel/alsóvonás eltérésekkel is kereshető; a kódrészlet
   nem egyezhet más hosszabb kód közepén.
 - Sorrendjavaslat: PDF-oldalanként vizuális sorok, fentről lefelé, balról jobbra.
   A `catalog_sort` globális sorrendjavaslat 10, 20, 30… lépésekben, hogy legyen hely
   kézi beszúráshoz; a többször előforduló modell csak egy helyet foglal a sorrendben.
-  A `catalog_group_sort` nem változik. Már elkészült futások javaslatai nem íródnak
-  át automatikusan; a tízes sorrendhez új előnézet szükséges.
+  A `catalog_group_sort` a tartalomjegyzékben felismert csoportok sorrendje,
+  szintén 10, 20, 30… értékekkel. Már elkészült futások javaslatai nem íródnak
+  át automatikusan; a bővített felismeréshez új előnézet szükséges.
+- A nyomtatott oldalszámot az oldal alján található szám alapján ismeri fel.
+  Ez nem a fizikai PDF-oldalszám. Ha nem olvasható egyértelműen, a beállított
+  oldaleltolásból számított oldalszám csak ellenőrizendő javaslat.
+  Ha a felismerhető lábléc és a katalógus oldaleltolása ütközik, az alkalmazás
+  blokkolt: rendezze az oldaleltolást a Katalógusok törzsben, majd hozzon létre
+  új munkamenetet. A program nem változtatja meg automatikusan az oldaleltolást.
+- A csoportot a szöveges tartalomjegyzék nyomtatott kezdőoldalai alapján ajánlja,
+  a következő kezdőoldal előttig. **A hibás tartalomjegyzéket nem értelmezi át
+  PDF-oldalszámként és nem javítja automatikus eltolással.** Az előnézetben látszik
+  a felismert tartalomjegyzék, a forrás PDF-oldala és a csoport kezdőoldala.
+  Hibás forrásnál a csoport és sorrend a javaslat javítóablakában módosítható.
+- Csoportnév: MEN → `MEN'S …`, WOMEN → `WOMEN'S …`; JUNIOR/JUNIORS és
+  ACCESSORIES esetén nincs főcsoport-előtag. SHOES/MEN → `MEN'S SHOES`,
+  SHOES/WOMEN → `WOMEN'S SHOES`. INDEX és SIZE CHARTS nem termékcsoport:
+  ezek kezdőoldala lezárja az előző csoport tartományát. Hiányzó/ütköző csoport
+  nem törli a termék meglévő besorolását, hanem ellenőrizendő javaslatot ad.
+- A modell melletti ACTIVE/CASUAL feliratot a PDF szövegének geometriai helye
+  alapján párosítja: ACTIVE → `Normál AH`, CASUAL → `Normál TC`, nincs felirat →
+  üres exkluzivitás. Az ACTIVE WEAR kategórianév nem ilyen jelzés. Kétértelmű
+  párosításnál a meglévő exkluzivitás megmarad, kézi ellenőrzés szükséges.
+  Az általános terméktörzs szabad szöveges exkluzivitásmezője továbbra is megmarad.
 - A meglévő és javasolt érték külön látszik; több PDF-oldalon előforduló modell
   és hiányzó modell külön állapotot kap. A hiányzó modell nem törlődik.
-- A javaslat kézzel javítható. PDF-en kívülre mutató oldalszám nem menthető.
+- Mind az öt mező (oldal, terméksorrend, csoport, csoportsorrend, exkluzivitás)
+  kézzel javítható, az alkalmazás és visszavonás mindet naplózza és védi a közben
+  történt módosítástól. A régi, csak kétmezős előnézetek továbbra is csak a korábban
+  rögzített mezőket módosítják. PDF-en kívülre mutató oldalszám nem menthető.
 - Új PDF-verzió új munkamenetben feltölthető. Nem kell hozzá újra fotókat feltölteni,
   párosítani vagy átnevezni. A korábbi fotópárosítások megmaradnak.
+- Ha a PDF képként mentett oldalakat tartalmaz (attól még, hogy nem szkennelt),
+  a modellkódok és jelölések nem olvashatók. Nulla modellkód-találat nem jelent
+  sikeres hibamentességi ellenőrzést; ehhez szöveget megőrző PDF szükséges.
+  A program nem használ OCR-t és nem küldi külső szolgáltatásba a dokumentumot.
 
 ### 3. Oldalankénti JPG
 

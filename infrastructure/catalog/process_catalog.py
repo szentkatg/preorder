@@ -26,7 +26,10 @@ def normalized(value):
 
 def pattern(value):
     chars = list(normalized(value))
-    return re.compile(r"(?<![A-Z0-9])" + r"[\s_\-]*".join(re.escape(c) for c in chars) + r"(?![A-Z0-9])", re.I)
+    # Formatting separators may occur within a code, but never concatenate a
+    # model at the top of a page with its distant footer or another text row.
+    return re.compile(
+        r"(?<![A-Z0-9])" + r"(?:[^\S\r\n]|[_\-])*".join(re.escape(c) for c in chars) + r"(?![A-Z0-9])", re.I)
 
 
 def center(box):
@@ -47,6 +50,15 @@ def locate(textpage, expression, text):
         try:
             while (hit := finder.get_next()) is not None:
                 start, count = hit
+                # PDFium's whole-word flag can accept a numeric prefix (e.g.
+                # MODEL1 inside MODEL11). Recheck our exact boundary expression
+                # against the physical occurrence, including adjacent chars.
+                before = textpage.get_text_range(start - 1, 1) if start else ''
+                actual = textpage.get_text_range(start, count)
+                after = textpage.get_text_range(start + count, 1) if start + count < textpage.count_chars() else ''
+                accepted = expression.match(before + actual + after, len(before))
+                if not accepted or accepted.end() != len(before) + len(actual):
+                    continue
                 boxes = [textpage.get_charbox(start), textpage.get_charbox(start + count - 1)]
                 box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
                        max(b[2] for b in boxes), max(b[3] for b in boxes)]
@@ -55,6 +67,147 @@ def locate(textpage, expression, text):
         finally:
             finder.close()
     return result
+
+
+def toc_entries(text, pdf_page):
+    """Literal printed start pages. Never infer an offset from the TOC itself."""
+    section, entries = None, []
+    sections = {"MEN", "WOMEN", "JUNIOR", "JUNIORS", "ACCESSORIES", "ACCESORIES", "SHOES"}
+    for line in text.splitlines():
+        line = re.sub(r"\s+", " ", line).strip().upper().replace("’", "'")
+        if line in sections:
+            section = line
+            continue
+        match = re.fullmatch(r"(\d{1,4})\s+([A-Z][A-Z ,&/'\-]+)", line)
+        if not section or not match:
+            continue
+        start, title = int(match[1]), match[2].strip()
+        terminal = title in {"INDEX", "SIZE CHART", "SIZE CHARTS"}
+        if section in {"MEN", "WOMEN"}:
+            name = section + "'S " + title
+        elif section == "SHOES" and title in {"MEN", "WOMEN"}:
+            name = title + "'S SHOES"
+        else:
+            name = title
+        entries.append({"start": start, "name": None if terminal else name,
+                        "section": section, "title": title, "toc_pdf_page": pdf_page})
+    # A product page with a category heading is not a table of contents.
+    return entries if len(entries) >= 3 else []
+
+
+def printed_footer(textpage, text, height):
+    candidates = []
+    for literal in dict.fromkeys(re.findall(r"(?<!\w)\d{1,4}(?!\w)", text)):
+        for box in locate(textpage, re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)"), literal):
+            if box[1] >= 0 and box[3] < height * .065:
+                candidate = {"number": int(literal), "box": box}
+                if candidate not in candidates:
+                    candidates.append(candidate)
+    values = {candidate["number"] for candidate in candidates}
+    return {"number": next(iter(values)) if len(values) == 1 else None, "candidates": candidates}
+
+
+def product_badges(textpage, text, page_hits, width, height):
+    """Associate vertical/horizontal badges to model anchors, not extraction order."""
+    anchors = list(page_hits)
+    # Unknown/other-season codes must also claim their own nearby badges. They
+    # do not become master-data proposals, and cannot donate a badge to a match.
+    for code in dict.fromkeys(re.findall(r"\b[A-Z]\d{2}[\s-]*\d{3}[WS]\d{2}\b", text, re.I)):
+        for box in locate(textpage, pattern(code), text):
+            if not any(anchor['box'] == box for anchor in anchors):
+                anchors.append({'box': box})
+    assignments = {id(hit): [] for hit in anchors}
+    ambiguous = set()
+    badges = []
+    for label in ("ACTIVE", "CASUAL"):
+        # ACTIVE WEAR is a category, not an exclusivity label.
+        expression = re.compile(r"\b" + label + (r"\b(?!\s+WEAR\b)" if label == "ACTIVE" else r"\b"), re.I)
+        literals = list(expression.finditer(text))
+        if not literals:
+            continue
+        # locate() searches every occurrence; discard ACTIVE WEAR boxes separately.
+        excluded = locate(textpage, re.compile(r"\bACTIVE\s+WEAR\b", re.I), text) if label == "ACTIVE" else []
+        for box in locate(textpage, re.compile(r"\b" + label + r"\b", re.I), text):
+            if any(e[0] - 2 <= center(box)[0] <= e[2] + 2 and e[1] - 2 <= center(box)[1] <= e[3] + 2 for e in excluded):
+                continue
+            # Only a standalone badge, not e.g. "CASUAL & SPORTY MAIN UPPER
+            # SHAPE" in a product description. Inspect physical neighbouring
+            # text, since extraction order puts rotated badges at page end.
+            vertical = box[3] - box[1] > box[2] - box[0]
+            margin = min(box[2] - box[0], box[3] - box[1]) * 2.5
+            adjacent = textpage.get_text_bounded(max(0, box[0] - (1 if vertical else margin)),
+                max(0, box[1] - (margin if vertical else 1)),
+                min(width, box[2] + (1 if vertical else margin)),
+                min(height, box[3] + (margin if vertical else 1)))
+            if re.sub(r"\s+", "", adjacent).upper() != label:
+                continue
+            badges.append({"label": label, "box": box})
+    for badge in badges:
+        bx, by = center(badge["box"])
+        # Codes sit at the top of a product block; a vertical badge's centre may
+        # be below it. A badge must stay within its nearest product row/column.
+        ranked = sorted(anchors, key=lambda hit: abs(center(hit["box"])[1] - by) * 3 + abs(center(hit["box"])[0] - bx) * .15)
+        if not ranked:
+            continue
+        nearest = ranked[0]
+        vertical = abs(center(nearest["box"])[1] - by)
+        if vertical > height * .13:
+            continue
+        cost = lambda hit: abs(center(hit["box"])[1] - by) * 3 + abs(center(hit["box"])[0] - bx) * .15
+        if len(ranked) > 1 and cost(ranked[1]) - cost(nearest) < 12:
+            ambiguous.update(id(h) for h in ranked[:2])
+        else:
+            assignments[id(nearest)].append(badge)
+    for hit in page_hits:
+        found = assignments[id(hit)]
+        labels = {badge["label"] for badge in found}
+        uncertain = id(hit) in ambiguous or len(labels) > 1
+        hit["exclusivity"] = {"status": "ambiguous" if uncertain else ("recognized" if labels else "empty"),
+                              "value": {"ACTIVE": "Normál AH", "CASUAL": "Normál TC"}.get(next(iter(labels), "")) if not uncertain else None,
+                              "badges": found}
+
+
+def enrich_metadata(results, contents, page_offset, warnings_out):
+    # Conflicting/repeated contents are never resolved by choosing the first one.
+    by_start = {}
+    for entry in contents:
+        by_start.setdefault(entry["start"], []).append(entry)
+    entries = []
+    rank = 0
+    for start in sorted(by_start):
+        candidates = by_start[start]
+        names = {candidate["name"] for candidate in candidates}
+        if len(names) == 1 and candidates[0]["name"] is not None:
+            rank += 10
+        entries.append(dict(candidates[0], sort=rank, ambiguous=len(names) != 1))
+    if not entries:
+        warnings_out.append("Nincs felismerhető tartalomjegyzék; a katalóguscsoportot kézzel kell ellenőrizni/megadni.")
+    for row in results:
+        if not row["hits"]:
+            continue
+        first = row["hits"][0]
+        footer = first["footer"]
+        printed = footer["number"]
+        source = "footer" if printed is not None else "configured_offset"
+        logical = printed if printed is not None else first["page"] - page_offset
+        issues = []
+        if printed is None:
+            issues.append("A nyomtatott oldalszám nem olvasható egyértelműen; a beállított oldaleltolásból származó érték ellenőrizendő.")
+        conflict = printed is not None and printed + page_offset != first["page"]
+        if conflict:
+            issues.append("A nyomtatott oldalszám és a katalógus oldaleltolása eltér. Javítsa a katalógus oldaleltolását és készítsen új munkamenetet.")
+        eligible = [entry for entry in entries if entry["start"] <= logical]
+        group = eligible[-1] if eligible else None
+        if not group or group["ambiguous"] or group["name"] is None:
+            issues.append("Nincs egyértelmű tartalomjegyzék szerinti katalóguscsoport; a meglévő besorolás megmarad.")
+            group = None
+        badge = first["exclusivity"]
+        if badge["status"] == "ambiguous":
+            issues.append("Az ACTIVE/CASUAL jelölés nem rendelhető egyértelműen a modellhez; a meglévő exkluzivitás megmarad.")
+        row["metadata"] = {"catalog_page": logical, "page_source": source, "footer": footer,
+                           "page_mapping_conflict": conflict, "group": group,
+                           "exclusivity": badge, "issues": issues}
+    return entries
 
 
 def rgb(image):
@@ -120,7 +273,8 @@ def process_document(request, doc):
         raise ValueError("A PDF oldalszáma meghaladja a megengedett korlátot.")
     products = request.get("products", [])
     expressions = {p["id"]: pattern(p["model_code"]) for p in products if normalized(p["model_code"])}
-    hits, catalog_images, pages = [], [], []
+    hits, catalog_images, pages, contents = [], [], [], []
+    text_characters = 0
     warnings_out = []
     for index in range(len(doc)):
         check_output(destination, request)
@@ -135,6 +289,7 @@ def process_document(request, doc):
             textpage = page.get_textpage()
             try:
                 text = textpage.get_text_range()
+                text_characters += len(text.strip())
                 page_hits = []
                 for product in products:
                     if product['id'] not in expressions:
@@ -145,6 +300,12 @@ def process_document(request, doc):
                         page_hits.append(hit)
                 # Reading order by horizontal rows, then left to right. Always reviewable.
                 page_hits.sort(key=lambda h: (-round(h["box"][3] / 24), h["box"][0]))
+                if operation == "metadata":
+                    contents.extend(toc_entries(text, number))
+                    footer = printed_footer(textpage, text, page.get_height()) if page_hits else None
+                    product_badges(textpage, text, page_hits, page.get_width(), page.get_height())
+                    for hit in page_hits:
+                        hit["footer"] = footer
                 hits.extend(page_hits)
                 if operation != "photos":
                     continue
@@ -222,7 +383,11 @@ def process_document(request, doc):
                                 ', '.join(str(n) for n in sorted({h['page'] for h in found})) +
                                 f"; előfordulás: {len(physical)}. Ellenőrizze, nem több modell kapta-e ugyanazt a kódot.")
     if operation in ("metadata", "validation"):
-        return {"products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out}
+        if not hits:
+            warnings_out.append("A PDF-ben nem találtunk törzsbeli modellkódot. Ha a lapok képként vannak elmentve, szöveget megőrző PDF szükséges; OCR-felismerést nem végzünk.")
+        contents = enrich_metadata(results, contents, int(request.get('page_offset', 0)), warnings_out) if operation == 'metadata' else []
+        return {"products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out,
+                "text_characters": text_characters, "matched_models": sum(bool(row['hits']) for row in results), "contents": contents}
     photos = []
     for source in request.get("images", []):
         check_output(destination, request)
