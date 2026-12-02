@@ -288,10 +288,20 @@ class ProductPricingService
             $wholesale = $rows->firstWhere('id', $row->source_wholesale_row_id);
             $rate = $row->priceList->currency?->code === 'HUF' ? 1 : ($row->retail_exchange_rate ?? $retail?->retail_exchange_rate);
             $final = (float) $row->final_price;
+            $isHuf = $row->priceList->currency?->code === 'HUF';
+            $hufSource = $isHuf ? $row : $retail;
+            $expectedRetailMultiplier = null;
+            if ($row->price_type === 'retail' && $hufSource?->price_type === 'retail'
+                && $hufSource->priceList?->currency?->code === 'HUF' && $hufSource->color_key === $row->color_key
+                && (float) $hufSource->multiplier > 0 && ($isHuf || (float) $row->multiplier > 0)) {
+                $expectedRetailMultiplier = BigDecimal::of($hufSource->multiplier)
+                    ->multipliedBy($isHuf ? 1 : $row->multiplier)->toFloat();
+            }
 
             return ['key' => $row->price_list_id.'_'.$row->color_key, 'list' => $row->priceList->code, 'currency' => $row->priceList->currency?->code,
                 'color' => $row->color?->name_hu ?? 'Modell', 'calculated' => $row->calculated_price, 'final' => $row->final_price,
                 'manual' => $row->manual_price, 'status' => $row->status, 'previous_season_price' => $row->previous_season_price,
+                'expected_retail_multiplier' => $expectedRetailMultiplier,
                 'cost_multiplier' => (float) $cost?->final_price > 0 && (float) $rate > 0 ? $final * (float) $rate / (float) $cost->final_price : null,
                 'retail_multiplier' => $row->price_type !== 'retail' && $retail && $final > 0 ? (float) $retail->final_price / $final : null,
                 'wholesale_multiplier' => $row->price_type === 'distributor' && $wholesale && $final > 0 ? (float) $wholesale->final_price / $final : null];

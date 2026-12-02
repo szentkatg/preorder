@@ -358,6 +358,8 @@ class ProductPricingWorkspaceTest extends TestCase
         $values = app(ProductPricingService::class)->foreignRetailManualPrices($this->project, $this->product, $settings['data'], $settings['fingerprint']);
         $this->assertSame([$this->lists['re']->id.'_0' => '37.95'], $values);
         $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
+        $preview = app(ProductPricingService::class)->preview($this->project, $this->product, $settings['data'], $settings['fingerprint']);
+        $this->assertEqualsWithDelta(3.3, collect($preview['prices'])->firstWhere('list', 'RE')['expected_retail_multiplier'], .000001);
     }
 
     public function test_foreign_manual_fill_calculates_each_color_from_its_own_cost(): void
@@ -972,6 +974,11 @@ class ProductPricingWorkspaceTest extends TestCase
         $settings['data']['manual'][$this->lists['re']->id.'_0'] = 80;
         $result = app(ProductPricingService::class)->preview($this->project, $this->product, $settings['data'], $settings['fingerprint']);
         $prices = collect($result['prices'])->keyBy('list');
+        $this->assertEqualsWithDelta(4.7, $prices['RH']['expected_retail_multiplier'], .000001);
+        $this->assertEqualsWithDelta(5.17, $prices['RE']['expected_retail_multiplier'], .000001);
+        foreach (['WH', 'WE', 'DE', 'OH'] as $code) {
+            $this->assertNull($prices[$code]['expected_retail_multiplier']);
+        }
         $this->assertEqualsWithDelta(80 * 400 / 4596.48, $prices['RE']['cost_multiplier'], .00001);
         $this->assertNull($prices['RE']['retail_multiplier']);
         $this->assertEqualsWithDelta(2.5, $prices['WE']['retail_multiplier'], .00001);
@@ -983,7 +990,25 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertStringContainsString('product-pricing-tables', $html);
         $this->assertStringContainsString('product-pricing-parameters', $html);
         $this->assertStringContainsString('Bekerülési szorzó', $html);
+        $this->assertStringContainsString('Elvárt kisker szorzó', $html);
         $this->assertStringContainsString('Nagyker / adott ár', $html);
+    }
+
+    public function test_expected_retail_multiplier_uses_unsaved_parameters_but_not_manual_prices_or_rounding(): void
+    {
+        $settings = $this->settings();
+        $input = $settings['data'];
+        $input['parameters']['list_'.$this->lists['rh']->id] = '5';
+        $input['parameters']['list_'.$this->lists['re']->id] = '1,2';
+        $input['manual'][$this->lists['rh']->id.'_0'] = 19990;
+        $input['manual'][$this->lists['re']->id.'_0'] = 80;
+        $preview = app(ProductPricingService::class)->preview($this->project, $this->product, $input, $settings['fingerprint']);
+        $prices = collect($preview['prices'])->keyBy('list');
+        $this->assertEqualsWithDelta(5, $prices['RH']['expected_retail_multiplier'], .000001);
+        $this->assertEqualsWithDelta(6, $prices['RE']['expected_retail_multiplier'], .000001);
+        $this->assertEquals(80, $prices['RE']['final']);
+        $this->assertNotEquals($prices['RE']['expected_retail_multiplier'], $prices['RE']['cost_multiplier']);
+        $this->assertSame($settings['fingerprint'], $this->settings()['fingerprint']);
     }
 
     public function test_legacy_direct_link_opens_selected_product_and_project_but_menus_use_local_actions(): void

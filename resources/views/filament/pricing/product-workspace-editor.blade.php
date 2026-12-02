@@ -58,10 +58,11 @@
         </section>
         <section aria-label="Árak és tényleges szorzók">
             <h3>Árak és tényleges szorzók</h3>
-            <p>Bekerülési szorzó = végleges ár HUF-ra váltva / bekerülési érték. Kereskedelmi szorzók: kisker / adott ár, illetve nagyker / disztribútori ár.</p>
+            <p>Elvárt kisker szorzó = beállított HUF kisker szorzó × országszorzó (HUF-nál: 1).
+                Bekerülési szorzó = végleges ár HUF-ra váltva / bekerülési érték. Kereskedelmi szorzók: kisker / adott ár, illetve nagyker / disztribútori ár.</p>
             <div class="product-pricing-table-scroll">
                 <table class="product-pricing-preview">
-                    <thead><tr><th scope="col">Árlista / pénznem</th><th scope="col">Szín</th><th scope="col">Előző szezon ára</th><th scope="col">Mentett ár</th><th scope="col">Új kalkulált ár</th><th scope="col">Manuális ár</th><th scope="col">Mentendő végleges ár</th><th scope="col">Bekerülési szorzó</th><th scope="col">Kisker / adott ár</th><th scope="col">Nagyker / adott ár</th></tr></thead>
+                    <thead><tr><th scope="col">Árlista / pénznem</th><th scope="col">Szín</th><th scope="col">Előző szezon ára</th><th scope="col">Mentett ár</th><th scope="col">Új kalkulált ár</th><th scope="col">Manuális ár</th><th scope="col">Mentendő végleges ár</th><th scope="col">Elvárt kisker szorzó</th><th scope="col">Bekerülési szorzó</th><th scope="col">Kisker / adott ár</th><th scope="col">Nagyker / adott ár</th></tr></thead>
                     <tbody>
                         @foreach ($page->pricingEditorPreview['prices'] ?? [] as $price)
                             <tr wire:key="preview-{{ $price['key'] }}"><th scope="row">{{ $price['list'] }} ({{ $price['currency'] }})</th><td>{{ $price['color'] }}</td>
@@ -73,7 +74,7 @@
                                 <td style="font-weight:700;{{ $price['manual'] !== null ? ((float) $price['final'] < (float) $price['calculated'] ? 'color:#ef4444' : 'color:#16a34a') : '' }}">
                                     {{ number_format((float) $price['final'], 2, ',', ' ') }}
                                 </td>
-                                @foreach (['cost_multiplier', 'retail_multiplier', 'wholesale_multiplier'] as $multiplier)
+                                @foreach (['expected_retail_multiplier', 'cost_multiplier', 'retail_multiplier', 'wholesale_multiplier'] as $multiplier)
                                     <td>{{ isset($price[$multiplier]) ? number_format((float) $price[$multiplier], 2, ',', ' ') : '—' }}</td>
                                 @endforeach
                             </tr>

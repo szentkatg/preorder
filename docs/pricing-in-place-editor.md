@@ -43,6 +43,16 @@ a végleges mentéshez továbbra is a **Minden ár mentése és jóváhagyása**
 A normál devizás kalkuláció képlete változatlan; a gomb az ettől független kézi
 árakat tölti ki. Bezárás / Mégse esetén ezek is eldobódnak.
 
+## Elvárt kisker szorzó
+
+A termékenkénti árkezelő táblázatában az **Elvárt kisker szorzó** külön oszlopban,
+két tizedesre jelenik meg a tényleges **Bekerülési szorzó** mellett. HUF kiskernél
+a beállított HUF kisker szorzót mutatja; devizás kiskernél a sorhoz választott
+HUF-forráslista beállított kisker szorzója × az adott devizás árlista beállított
+országszorzója adja. Például 4,7 × 1,1 = 5,17. A kézi ár és a kerekítés nem
+módosítja az elvárt szorzót; a még nem mentett paraméterváltozás az előnézetben
+frissíti. Nem kisker soroknál „—” látszik. Nincs új adatbázismező vagy mentési mellékhatás.
+
 ## Általános kalkulációs lista
 
 Az általános **Árkalkulációs sorok** lista:
