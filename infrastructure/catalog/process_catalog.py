@@ -41,6 +41,98 @@ def distance(first, second):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+class ModelBackground:
+    """Conservative photo-overlay detection; never OCR or a white-only test."""
+    def __init__(self, page, max_pixels):
+        self.page, self.max_pixels = page, max_pixels
+        self.image, self.bounds, self.failed = None, None, False
+        self.cache = {}
+
+    def close(self):
+        if self.image is not None:
+            self.image.close()
+
+    @staticmethod
+    def statistics(pixels):
+        if len(pixels) < 20:
+            return None
+        channels = [sorted(pixel[c] for pixel in pixels) for c in range(3)]
+        median = [values[len(values) // 2] for values in channels]
+        uniform = sum(max(abs(pixel[c] - median[c]) for c in range(3)) <= 18 for pixel in pixels) / len(pixels)
+        bins = {}
+        for pixel in pixels:
+            key = tuple(value // 24 for value in pixel)
+            bins[key] = bins.get(key, 0) + 1
+        # Ignore isolated antialiasing pixels and JPEG noise.
+        colors = sum(count >= max(2, len(pixels) * .005) for count in bins.values())
+        spread = max(values[int(len(values) * .9)] - values[int(len(values) * .1)] for values in channels)
+        return {'uniform': round(uniform, 3), 'colors': colors, 'spread': spread}
+
+    def classify(self, box):
+        key = tuple(box)
+        if key not in self.cache:
+            try:
+                self.cache[key] = self.inspect(box)
+            except Exception:
+                # Unsupported layouts/render failures must never hide a model.
+                self.failed = True
+                self.cache[key] = {'status': 'review', 'reason': 'A felirat háttere nem vizsgálható biztosan; a találatot megtartottuk.'}
+        return self.cache[key]
+
+    def inspect(self, box):
+        if not all(math.isfinite(value) for value in box) or box[2] <= box[0] or box[3] <= box[1]:
+            return {'status': 'review', 'reason': 'A felirat helyzete bizonytalan; a találatot megtartottuk.'}
+        if self.bounds is None:
+            self.bounds = []
+            for obj in self.page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=8):
+                if len(self.bounds) >= 5000:
+                    raise ValueError('Too many page images')
+                self.bounds.append(obj.get_bounds())
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        coverage = max((max(0, min(box[2], b[2]) - max(box[0], b[0])) *
+                        max(0, min(box[3], b[3]) - max(box[1], b[1])) / area for b in self.bounds), default=0)
+        if coverage < .15:
+            return {'status': 'plain', 'reason': 'A felirat nem esik fotó területére.'}
+        if self.failed or self.page.get_rotation() != 0:
+            return {'status': 'review', 'reason': 'A képre eső felirat háttere bizonytalan; a találatot megtartottuk.'}
+        width, height = self.page.get_width(), self.page.get_height()
+        if self.image is None:
+            self.scale = min(1.5, math.sqrt(min(self.max_pixels, 2_000_000) / (width * height)), 4096 / max(width, height))
+            bitmap = self.page.render(scale=self.scale, limit_image_cache=True)
+            try:
+                self.image = rgb(bitmap.to_pil()).copy()
+            finally:
+                bitmap.close()
+        # Sample only a ring outside the glyph box. Text strokes themselves
+        # must not turn a plain gray/white backing plate into a "photograph".
+        s = self.scale
+        page_box = self.page.get_bbox()
+        x0, y0 = (box[0] - page_box[0]) * s, (page_box[3] - box[3]) * s
+        x1, y1 = (box[2] - page_box[0]) * s, (page_box[3] - box[1]) * s
+        margin = max(4, min(box[3] - box[1], 10)) * s
+        left, top = max(0, int(x0 - margin)), max(0, int(y0 - margin))
+        right, bottom = min(self.image.width, math.ceil(x1 + margin)), min(self.image.height, math.ceil(y1 + margin))
+        step = max(1, math.ceil(math.sqrt(max(0, (right - left) * (bottom - top)) / 2500)))
+        bands = [[], [], [], []]
+        for y in range(top, bottom, step):
+            for x in range(left, right, step):
+                if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1:
+                    continue
+                band = 0 if y < y0 - 1 else (1 if y > y1 + 1 else (2 if x < x0 else 3))
+                bands[band].append(self.image.getpixel((x, y)))
+        stats = self.statistics([pixel for band in bands for pixel in band])
+        if stats is None:
+            return {'status': 'review', 'reason': 'Túl kevés háttérminta; a találatot megtartottuk.'}
+        evidence = dict(stats, image_coverage=round(coverage, 3))
+        if stats['uniform'] >= .88:
+            return dict(evidence, status='plain', reason='Egyszínű, üres háttér a felirat körül.')
+        textured = sum(bool(part and part['uniform'] < .7 and part['colors'] >= 6 and part['spread'] >= 35)
+                       for part in (self.statistics(band) for band in bands))
+        if coverage >= .9 and stats['uniform'] < .65 and stats['colors'] >= 8 and stats['spread'] >= 40 and textured >= 2:
+            return dict(evidence, status='excluded', reason='Fotó területére írt felirat, több oldalon nem egyszínű képi háttérrel; kihagyva.')
+        return dict(evidence, status='review', reason='A felirat részben képre vagy nem egyértelmű háttérre esik; a találatot megtartottuk.')
+
+
 def locate(textpage, expression, text):
     result = []
     # A fresh search for every identical literal used to return only its first
@@ -110,8 +202,8 @@ def printed_footer(textpage, text, height):
 def product_badges(textpage, text, page_hits, width, height):
     """Associate vertical/horizontal badges to model anchors, not extraction order."""
     anchors = list(page_hits)
-    # Unknown/other-season codes must also claim their own nearby badges. They
-    # do not become master-data proposals, and cannot donate a badge to a match.
+    # Unknown/other-season and excluded photo captions must still claim their
+    # nearby badges. They do not become proposals or donate badges to a match.
     for code in dict.fromkeys(re.findall(r"\b[A-Z]\d{2}[\s-]*\d{3}[WS]\d{2}\b", text, re.I)):
         for box in locate(textpage, pattern(code), text):
             if not any(anchor['box'] == box for anchor in anchors):
@@ -191,6 +283,8 @@ def enrich_metadata(results, contents, page_offset, warnings_out):
         source = "footer" if printed is not None else "configured_offset"
         logical = printed if printed is not None else first["page"] - page_offset
         issues = []
+        if first.get('background', {}).get('status') == 'review':
+            issues.append(first['background']['reason'])
         if printed is None:
             issues.append("A nyomtatott oldalszám nem olvasható egyértelműen; a beállított oldaleltolásból származó érték ellenőrizendő.")
         conflict = printed is not None and printed + page_offset != first["page"]
@@ -274,6 +368,7 @@ def process_document(request, doc):
     products = request.get("products", [])
     expressions = {p["id"]: pattern(p["model_code"]) for p in products if normalized(p["model_code"])}
     hits, catalog_images, pages, contents = [], [], [], []
+    excluded_hits, background_review_hits = [], []
     text_characters = 0
     warnings_out = []
     for index in range(len(doc)):
@@ -287,6 +382,7 @@ def process_document(request, doc):
                 pages.append({"page": number, "file": name})
                 continue
             textpage = page.get_textpage()
+            background = ModelBackground(page, request['max_pixels'])
             try:
                 text = textpage.get_text_range()
                 text_characters += len(text.strip())
@@ -297,6 +393,14 @@ def process_document(request, doc):
                     for box in locate(textpage, expressions[product["id"]], text):
                         hit = {"product_id": product["id"], "model_code": product["model_code"],
                                "page": number, "box": box}
+                        hit['background'] = background.classify(box)
+                        if hit['background']['status'] in {'excluded', 'review'}:
+                            audit = dict(hit, model_name=product.get('name', ''))
+                            (excluded_hits if hit['background']['status'] == 'excluded' else background_review_hits).append(audit)
+                            if len(excluded_hits) + len(background_review_hits) > 10000:
+                                raise ValueError('Túl sok ellenőrizendő modellfelirat.')
+                        if hit['background']['status'] == 'excluded':
+                            continue
                         page_hits.append(hit)
                 # Reading order by horizontal rows, then left to right. Always reviewable.
                 page_hits.sort(key=lambda h: (-round(h["box"][3] / 24), h["box"][0]))
@@ -351,6 +455,7 @@ def process_document(request, doc):
                     except Exception:
                         warnings_out.append(f"Nem kinyerhető kép: {number}. oldal / {ordinal + 1}.")
             finally:
+                background.close()
                 textpage.close()
         finally:
             page.close()
@@ -384,9 +489,11 @@ def process_document(request, doc):
                                 f"; előfordulás: {len(physical)}. Ellenőrizze, nem több modell kapta-e ugyanazt a kódot.")
     if operation in ("metadata", "validation"):
         if not hits:
-            warnings_out.append("A PDF-ben nem találtunk törzsbeli modellkódot. Ha a lapok képként vannak elmentve, szöveget megőrző PDF szükséges; OCR-felismerést nem végzünk.")
+            warnings_out.append("Csak fotóra írt modellkódokat találtunk; ezeket kihagytuk. Ellenőrizze a kihagyott feliratok listáját."
+                                if excluded_hits else "A PDF-ben nem találtunk törzsbeli modellkódot. Ha a lapok képként vannak elmentve, szöveget megőrző PDF szükséges; OCR-felismerést nem végzünk.")
         contents = enrich_metadata(results, contents, int(request.get('page_offset', 0)), warnings_out) if operation == 'metadata' else []
         return {"products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out,
+                "excluded_hits": excluded_hits, "background_review_hits": background_review_hits,
                 "text_characters": text_characters, "matched_models": sum(bool(row['hits']) for row in results), "contents": contents}
     photos = []
     for source in request.get("images", []):
@@ -421,7 +528,8 @@ def process_document(request, doc):
             candidates = [c for c in candidates if c['product_id'] == best['product_id'] and c['color_id'] == best['color_id']]
         photos.append({"source": source["key"], "publish_file": publish_file, "preview_file": preview_file, "best": best, "candidates": candidates[:3],
                        "method": "filename" if len(exact) == 1 else "visual_review"})
-    return {"photos": photos, "products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out}
+    return {"photos": photos, "products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out,
+            "excluded_hits": excluded_hits, "background_review_hits": background_review_hits}
 
 
 def main():

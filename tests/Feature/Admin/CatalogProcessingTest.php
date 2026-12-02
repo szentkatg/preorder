@@ -484,6 +484,56 @@ class CatalogProcessingTest extends TestCase
         $this->processor->start($this->admin, $this->batch, 'metadata');
     }
 
+    public function test_background_diagnostics_are_audited_separately_and_never_selectable_or_applicable(): void
+    {
+        $run = $this->ready('validation');
+        $hit = ['product_id' => $this->product->id, 'page' => 3, 'box' => [10, 20, 100, 30],
+            'background' => ['status' => 'excluded', 'reason' => 'Fotóra írt felirat, kihagyva.']];
+        (new \ReflectionMethod(CatalogProcessor::class, 'backgroundDiagnostics'))->invoke($this->processor, $run,
+            ['excluded_hits' => [$hit, array_replace($hit, ['product_id' => 999999])],
+                'background_review_hits' => [array_replace($hit, ['page' => 4,
+                    'background' => ['status' => 'review', 'reason' => 'Bizonytalan háttér, megtartva.']])]], collect([$this->product]));
+        $this->assertCount(2, $run->items()->get());
+        foreach ($run->items()->get() as $item) {
+            $this->assertSame('model_background', $item->kind);
+            $this->assertSame('diagnostic', $item->state);
+            $this->assertFalse($item->isApplicable());
+        }
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSee('Képre írt és bizonytalan modellfeliratok (2)')
+            ->assertSee('Fotóra írt felirat, kihagyva.')->assertSee('Bizonytalan háttér, megtartva.')
+            ->assertSeeHtml('#page=3')->call('selectAll')->assertSet('selected', []);
+        $this->expectException(ValidationException::class);
+        $this->processor->requestApply($this->admin, $run, $run->items()->pluck('id')->all());
+    }
+
+    public function test_background_diagnostic_list_has_independent_pagination(): void
+    {
+        $run = $this->ready();
+        $proposal = $this->proposal($run);
+        for ($i = 1; $i <= 51; $i++) {
+            $run->items()->create(['kind' => 'model_background', 'product_id' => $this->product->id,
+                'label' => 'Háttér '.$i, 'state' => 'diagnostic', 'before' => [], 'proposal' => [],
+                'evidence' => ['page' => $i, 'background_status' => 'excluded', 'background' => ['reason' => 'Fotóháttér']]]);
+        }
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSee('Háttér 50')->assertDontSee('Háttér 51')->assertSee($proposal->label)
+            ->call('selectAll')->assertSet('selected', [(string) $proposal->id]);
+        $page->call('setPage', 2, 'backgroundPage')->assertSee('Háttér 51')->assertDontSee('Háttér 50')
+            ->assertSee($proposal->label)->assertSet('selected', [(string) $proposal->id]);
+        $page->set('runId', $this->ready()->id)->assertSet('paginators.backgroundPage', 1);
+    }
+
+    public function test_uncertain_model_background_keeps_the_metadata_proposal_reviewable(): void
+    {
+        $run = $this->ready();
+        $item = $this->metadataItem($run, ['catalog_page' => 4, 'page_source' => 'footer',
+            'issues' => ['A felirat háttere bizonytalan; a találatot megtartottuk.']]);
+        $this->assertSame('review', $item->state);
+        $this->assertTrue($item->isApplicable());
+        $this->assertSame(4, $item->proposal['catalog_page']);
+    }
+
     public function test_offset_recalculation_copies_only_the_pdf_and_preserves_old_previews_and_photos(): void
     {
         $oldRun = $this->ready('photos');

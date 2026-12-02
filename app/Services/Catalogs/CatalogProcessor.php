@@ -196,11 +196,14 @@ class CatalogProcessor
                     'pages' => $this->pageProposal($run, $result),
                 };
             }
+            $this->backgroundDiagnostics($run, $result, $products);
             $run->update(['status' => 'ready', 'finished_at' => now(), 'summary' => [
                 'total' => $run->items()->count(), 'page_count' => $result['page_count'] ?? null,
                 'duplicates' => $result['duplicates'] ?? [], 'checked_models' => $products->count(),
                 'matched_models' => $result['matched_models'] ?? null, 'text_characters' => $result['text_characters'] ?? null,
                 'contents' => $result['contents'] ?? [],
+                'excluded_model_hits' => count($result['excluded_hits'] ?? []),
+                'background_review_hits' => count($result['background_review_hits'] ?? []),
                 'warnings' => array_slice($result['warnings'] ?? [], 0, 100)]]);
         } catch (\Throwable $exception) {
             $run->items()->delete();
@@ -214,6 +217,22 @@ class CatalogProcessor
         foreach ($result['duplicates'] ?? [] as $row) {
             $run->items()->create(['kind' => 'validation', 'label' => $row['model_code'], 'state' => 'diagnostic',
                 'before' => [], 'proposal' => [], 'evidence' => $row]);
+        }
+    }
+
+    private function backgroundDiagnostics(CatalogProcessingRun $run, array $result, $products): void
+    {
+        $indexed = $products->keyBy('id');
+        foreach (['excluded_hits' => 'excluded', 'background_review_hits' => 'review'] as $key => $status) {
+            foreach ($result[$key] ?? [] as $hit) {
+                $product = $indexed->get($hit['product_id'] ?? null);
+                if (! $product) {
+                    continue;
+                }
+                $run->items()->create(['kind' => 'model_background', 'product_id' => $product->id,
+                    'label' => $product->model_code.' – '.$product->name_hu, 'state' => 'diagnostic',
+                    'before' => [], 'proposal' => [], 'evidence' => $hit + ['background_status' => $status]]);
+            }
         }
     }
 

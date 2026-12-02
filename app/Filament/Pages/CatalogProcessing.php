@@ -69,6 +69,7 @@ class CatalogProcessing extends Page
         $this->stateFilter = '';
         $this->isEditing = false;
         $this->resetPage();
+        $this->resetPage('backgroundPage');
     }
 
     public function updatedRunId(): void
@@ -77,6 +78,7 @@ class CatalogProcessing extends Page
         $this->stateFilter = '';
         $this->isEditing = false;
         $this->resetPage();
+        $this->resetPage('backgroundPage');
     }
 
     public function updatedStateFilter(): void
@@ -101,6 +103,7 @@ class CatalogProcessing extends Page
         $this->stateFilter = '';
         $this->resetPage();
         Notification::make()->success()->title('Háttérfeladat létrehozva')->body('Az előnézet a feldolgozó worker futásakor készül el.')->send();
+        $this->resetPage('backgroundPage');
     }
 
     public function recalculateMetadataAction(): Action
@@ -244,12 +247,14 @@ class CatalogProcessing extends Page
         $batch = $this->batchId ? CatalogProcessingBatch::with('catalog')->findOrFail($this->batchId) : null;
         $runs = $batch?->runs()->latest('id')->get() ?? collect();
         $run = $this->runId ? $this->run() : null;
-        $items = $run?->items()->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))->orderBy('id')->paginate(50);
+        $items = $run?->items()->where('kind', '!=', 'model_background')
+            ->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))->orderBy('id')->paginate(50);
+        $backgroundItems = $run?->items()->where('kind', 'model_background')->orderBy('id')->paginate(50, ['*'], 'backgroundPage');
         $products = $this->isEditing && $batch ? app(CatalogProcessor::class)->products($batch)->with('colors')->orderBy('model_code')->get() : collect();
         $validation = $batch?->runs()->where('operation', 'validation')->latest('id')->first();
         $sourcesAvailable = $batch && is_file(app(CatalogFiles::class)->path($batch->pdf_path));
 
-        return compact('batch', 'runs', 'run', 'items', 'products', 'validation', 'sourcesAvailable') + [
+        return compact('batch', 'runs', 'run', 'items', 'products', 'validation', 'sourcesAvailable', 'backgroundItems') + [
             'batches' => CatalogProcessingBatch::with('catalog')->latest('id')->limit(100)->get(),
             'catalogs' => Catalog::with(['season', 'brand', 'orderSheetType'])->orderByDesc('id')->get(),
             'operations' => CatalogProcessor::OPERATIONS,

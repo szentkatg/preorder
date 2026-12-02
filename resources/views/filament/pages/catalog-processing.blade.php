@@ -51,7 +51,11 @@
                     @elseif($validation->status === 'failed')
                         <p class="catalog-warning">Az ellenőrzés nem fejeződött be: {{ $validation->error }}</p>
                     @elseif(($validation->summary['matched_models'] ?? null) === 0)
-                        <p class="catalog-warning">Nem találtunk törzsbeli modellkódot; ez nem igazolja, hogy a katalógus hibátlan. Ellenőrizze a szezont, márkát és rendelőlaptípust. Képként mentett PDF helyett szöveget megőrző változat szükséges.</p>
+                        @if($validation->summary['excluded_model_hits'] ?? 0)
+                            <p class="catalog-warning">Csak fotóra írt modellkódokat találtunk; ezeket kihagytuk. Nyissa meg az ellenőrzés futását, és nézze át a kihagyott modellfeliratok listáját.</p>
+                        @else
+                            <p class="catalog-warning">Nem találtunk törzsbeli modellkódot; ez nem igazolja, hogy a katalógus hibátlan. Ellenőrizze a szezont, márkát és rendelőlaptípust. Képként mentett PDF helyett szöveget megőrző változat szükséges.</p>
+                        @endif
                     @elseif($validation->summary['duplicates'] ?? [])
                         <p class="catalog-warning">Ismétlődő vagy ütköző modellkódot találtunk. Ellenőrizze, hogy nem több különböző modell kapta-e ugyanazt a kódot. A szándékos ismétlés is megjelenik itt.</p>
                         <table><thead><tr><th>Modellkód</th><th>Törzsbeli modellnév</th><th>Előfordulások</th><th>PDF-oldalak</th></tr></thead><tbody>
@@ -88,6 +92,21 @@
             </div>
         @endif
         @if($run)
+            @if($backgroundItems?->total())
+                <details class="catalog-box">
+                    <summary style="cursor:pointer;font-weight:600">Képre írt és bizonytalan modellfeliratok ({{ $backgroundItems->total() }})</summary>
+                    <p class="catalog-note">A „Kihagyva” találatok nem számítanak bele az oldalszámba, sorrendbe és ismétlődésvizsgálatba. Az „Ellenőrizendő” találatokat megtartottuk. Ez a lista csak ellenőrzésre szolgál, nem alkalmaz törzsadat-módosítást.</p>
+                    <table><thead><tr><th>Modell / név</th><th>Fizikai PDF-oldal</th><th>Döntés</th><th>Indoklás</th></tr></thead><tbody>
+                        @foreach($backgroundItems as $backgroundItem)
+                            <tr wire:key="background-{{ $backgroundItem->id }}"><td>{{ $backgroundItem->label }}</td>
+                                <td>@if($sourcesAvailable)<a href="{{ route('admin.catalog-processing.pdf', $batch) }}#page={{ (int) ($backgroundItem->evidence['page'] ?? 1) }}" target="_blank" rel="noopener">{{ $backgroundItem->evidence['page'] ?? '—' }}</a>@else{{ $backgroundItem->evidence['page'] ?? '—' }}@endif</td>
+                                <td>{{ ($backgroundItem->evidence['background_status'] ?? '') === 'excluded' ? 'Kihagyva – képre írt felirat' : 'Ellenőrizendő – megtartott találat' }}</td>
+                                <td>{{ $backgroundItem->evidence['background']['reason'] ?? 'Bizonytalan háttér.' }}</td></tr>
+                        @endforeach
+                    </tbody></table>
+                    {{ $backgroundItems->links() }}
+                </details>
+            @endif
             @if($run->error)<div class="catalog-box catalog-warning" role="alert">{{ $run->error }}</div>@endif
             @if(isset($run->summary['cleanup']))
                 <div class="catalog-box" role="status">{{ ($run->summary['cleanup']['complete'] ?? false) ? 'A futás munkafájljait törölték.' : 'A takarítás nem fejeződött be; újrapróbálható.' }} A napló és a közzétett fájlok megmaradtak. Ez az előnézet már nem alkalmazható.</div>

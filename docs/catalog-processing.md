@@ -61,6 +61,25 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 
 ### 2. Katalógusoldal, csoport, sorrend és exkluzivitás
 
+- A fotó területére eső modellkódokat háttérvizsgálattal különbözteti meg a
+  termékadatként szereplő feliratoktól. Nem fehér háttérhez kötjük: a szürke vagy
+  más egyszínű, üres háttér is elfogadható. A betűk saját vonásait nem használjuk
+  a háttér változatosságának méréséhez. Csak erős képátfedés és több irányban
+  változatos fotóháttér együtt eredményez automatikus kihagyást.
+- A biztosan képre írt feliratok kimaradnak az oldalszám, sorrend, ismétlődésvizsgálat
+  és a képi párosítás modellhorgonyai közül. Nem fogyasztanak sorrendi sorszámot.
+  Ha egy terméknek csak ilyen előfordulása van, hiányzó találatként marad meg,
+  nem kap a fotó alapján hibás oldalszámot. A terméktörzs modellkódja/neve nem változik.
+- A részleges átfedést, nem egyértelmű hátteret és sikertelen háttérelemzést nem
+  szűrjük ki észrevétlenül. A találat megmarad, és az erre épülő metaadat-javaslat
+  ellenőrizendő. Ez heurisztikus vizsgálat, nem minden PDF-elrendezésben tévedhetetlen.
+- A **Képre írt és bizonytalan modellfeliratok** külön, lapozható ellenőrzőlista
+  megőrzi a modellt, nevét, fizikai PDF-oldalát és a döntés indokát. A PDF-oldal
+  a forrás meglétéig megnyitható. E lista sorai nem jelölhetők ki és nem alkalmazhatók
+  törzsadat-módosításként. Ugyanez a szűrés és napló a 0., 1. és 2. műveletnél érvényes.
+  Már meglévő futás nem változik automatikusan: új előnézetet kell indítani.
+  A vizsgálat oldalanként egy, legfeljebb kétmillió pixeles ideiglenes renderképet
+  használ, nem készít külön publikált képcsomagot, nem igényel új Python-csomagot.
 - A modellkód szóköz/kötőjel/alsóvonás eltérésekkel is kereshető; a kódrészlet
   nem egyezhet más hosszabb kód közepén.
 - Sorrendjavaslat: PDF-oldalanként vizuális sorok, fentről lefelé, balról jobbra.

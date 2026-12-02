@@ -1,7 +1,10 @@
 """Run with the catalogue worker's Python: python -m unittest discover -s tests/catalog."""
 import importlib.util
+import os
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -65,6 +68,149 @@ class CatalogWorkerTest(unittest.TestCase):
         self.assertEqual(20, result['products'][1]['sort'])
         self.assertTrue(result['warnings'])
         self.assertEqual([], list((self.root / 'output').glob('*.jpg')))
+
+    def background_pdf(self, backing=None, partial=False, crop=False, rotation=0):
+        image = Image.new('RGB', (400, 250))
+        image.putdata([(30 + (x * 7 + y * 13) % 170, 40 + (x * 3 + y * 5) % 140,
+                        60 + (x * 11 + y * 3) % 130) for y in range(250) for x in range(400)])
+        image.save(self.root / 'texture.png')
+        target = self.root / 'background.pdf'
+        pdf = canvas.Canvas(str(target), pagesize=(595, 842))
+        if crop:
+            pdf.setCropBox((20, 30, 575, 812))
+        if rotation:
+            pdf.setPageRotation(rotation)
+        pdf.drawImage(str(self.root / 'texture.png'), 40, 480, width=300, height=200)
+        if backing:
+            pdf.setFillColorRGB(*backing)
+            pdf.rect(45, 600, 260, 45, fill=1, stroke=0)
+        pdf.setFillColorRGB(1, 1, 1)
+        pdf.drawString(20 if partial else 60, 620, 'B10024W27 EMIRO')
+        pdf.setFillColorRGB(0, 0, 0)
+        pdf.drawString(50, 790, 'B10024W27 EMIRO')
+        pdf.drawString(320, 790, 'B03028W27 OTHER')
+        pdf.drawString(40, 25, '1 |')
+        pdf.save()
+        self.request['pdf'] = str(target)
+        return target
+
+    def test_photo_overlay_is_ignored_in_duplicates_ranks_and_metadata_but_audited(self):
+        target = self.background_pdf()
+        self.request['operation'] = 'validation'
+        result = worker.process(self.request)
+        self.assertEqual([], result['duplicates'])
+        self.assertEqual(1, len(result['products'][0]['hits']))
+        self.assertEqual([10, 20], [row['sort'] for row in result['products'][:2]])
+        self.assertEqual(1, len(result['excluded_hits']))
+        self.assertEqual('excluded', result['excluded_hits'][0]['background']['status'])
+        self.request['operation'] = 'metadata'
+        result = worker.process(self.request)
+        self.assertEqual(1, result['products'][0]['metadata']['catalog_page'])
+        self.assertEqual([], result['background_review_hits'])
+        if os.environ.get('CATALOG_BACKGROUND_CAPTURE') == '1':
+            folder = Path(__file__).resolve().parents[2] / '.tmp/catalog-background-qa'
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target, folder / 'photo-overlay.pdf')
+
+    def test_white_gray_and_colored_plain_plates_inside_an_image_are_kept(self):
+        for backing in [(1, 1, 1), (.6, .6, .6), (.1, .2, .5)]:
+            with self.subTest(backing=backing):
+                self.background_pdf(backing=backing)
+                result = worker.process(self.request)
+                self.assertEqual([], result['excluded_hits'])
+                self.assertEqual([], result['background_review_hits'])
+                self.assertEqual(2, len(result['products'][0]['hits']))
+
+    def test_partial_image_overlap_is_kept_for_review_not_silently_removed(self):
+        self.background_pdf(partial=True)
+        result = worker.process(self.request)
+        self.assertEqual([], result['excluded_hits'])
+        self.assertEqual(1, len(result['background_review_hits']))
+        self.assertEqual('review', result['products'][0]['hits'][1]['background']['status'])
+
+    def test_a_photo_mention_does_not_choose_an_earlier_catalog_page(self):
+        self.background_pdf()
+        # Only the photo is on the first page; the real model header is on page 2.
+        pdf = canvas.Canvas(str(self.root / 'early.pdf'), pagesize=(595, 842))
+        pdf.drawImage(str(self.root / 'texture.png'), 40, 480, width=300, height=200)
+        pdf.drawString(60, 620, 'B10024W27 EMIRO')
+        pdf.drawString(40, 25, '1 |')
+        pdf.showPage()
+        pdf.drawString(50, 790, 'B10024W27 EMIRO')
+        pdf.drawString(40, 25, '2 |')
+        pdf.save()
+        self.request['pdf'] = str(self.root / 'early.pdf')
+        result = worker.process(self.request)
+        self.assertEqual(2, result['products'][0]['page'])
+        self.assertEqual(2, result['products'][0]['metadata']['catalog_page'])
+        self.assertEqual(1, result['excluded_hits'][0]['page'])
+
+    def test_only_photo_mentions_leave_the_model_missing_instead_of_proposing_a_wrong_page(self):
+        self.background_pdf()
+        pdf = canvas.Canvas(str(self.root / 'only-photo.pdf'), pagesize=(595, 842))
+        pdf.drawImage(str(self.root / 'texture.png'), 40, 480, width=300, height=200)
+        pdf.drawString(60, 620, 'B10024W27 EMIRO')
+        pdf.save()
+        self.request['pdf'] = str(self.root / 'only-photo.pdf')
+        result = worker.process(self.request)
+        self.assertIsNone(result['products'][0]['page'])
+        self.assertIsNone(result['products'][0]['sort'])
+        self.assertEqual([], result['products'][0]['hits'])
+        self.assertEqual(1, len(result['excluded_hits']))
+
+    def test_background_render_failure_retains_the_model_for_review(self):
+        self.background_pdf()
+        with patch.object(worker.pdfium.PdfPage, 'render', side_effect=RuntimeError('unsupported image')):
+            result = worker.process(self.request)
+        self.assertEqual([], result['excluded_hits'])
+        self.assertEqual(1, len(result['background_review_hits']))
+        self.assertEqual(2, len(result['products'][0]['hits']))
+
+    def test_photo_matching_also_filters_captions_and_preserves_the_audit(self):
+        self.background_pdf()
+        self.request['operation'] = 'photos'
+        result = worker.process(self.request)
+        self.assertEqual(1, len(result['excluded_hits']))
+        self.assertEqual(1, len(result['products'][0]['hits']))
+
+    def test_ambiguous_first_hit_produces_a_review_issue_for_metadata(self):
+        self.background_pdf(partial=True)
+        pdf = canvas.Canvas(str(self.root / 'ambiguous-first.pdf'), pagesize=(595, 842))
+        pdf.drawImage(str(self.root / 'texture.png'), 40, 480, width=300, height=200)
+        pdf.drawString(20, 620, 'B10024W27 EMIRO')
+        pdf.drawString(40, 25, '1 |')
+        pdf.save()
+        self.request['pdf'] = str(self.root / 'ambiguous-first.pdf')
+        result = worker.process(self.request)
+        self.assertTrue(any('megtartottuk' in issue for issue in result['products'][0]['metadata']['issues']))
+
+    def test_an_excluded_photo_caption_cannot_donate_its_badge_to_another_model(self):
+        self.background_pdf()
+        pdf = canvas.Canvas(str(self.root / 'caption-badge.pdf'), pagesize=(595, 842))
+        pdf.drawImage(str(self.root / 'texture.png'), 40, 480, width=300, height=200)
+        pdf.drawString(60, 620, 'B10024W27 EMIRO')
+        pdf.drawString(30, 610, 'CASUAL')
+        pdf.drawString(360, 620, 'B03028W27 OTHER')
+        pdf.drawString(40, 25, '1 |')
+        pdf.save()
+        self.request['pdf'] = str(self.root / 'caption-badge.pdf')
+        result = worker.process(self.request)
+        self.assertEqual(1, len(result['excluded_hits']))
+        self.assertEqual('empty', result['products'][1]['metadata']['exclusivity']['status'])
+
+    def test_cropped_page_origin_is_respected_when_sampling_the_background(self):
+        self.background_pdf(crop=True)
+        result = worker.process(self.request)
+        self.assertEqual(1, len(result['excluded_hits']))
+        self.assertEqual(1, len(result['products'][0]['hits']))
+        self.background_pdf(crop=True, backing=(.6, .6, .6))
+        self.assertEqual([], worker.process(self.request)['excluded_hits'])
+
+    def test_rotated_layout_is_kept_for_review_instead_of_guessing_its_background(self):
+        self.background_pdf(rotation=90)
+        result = worker.process(self.request)
+        self.assertEqual([], result['excluded_hits'])
+        self.assertTrue(result['background_review_hits'])
 
     def test_normalized_master_code_collisions_are_not_counted_as_extra_pdf_occurrences(self):
         self.request['operation'] = 'validation'
