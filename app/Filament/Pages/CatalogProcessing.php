@@ -103,6 +103,35 @@ class CatalogProcessing extends Page
         Notification::make()->success()->title('Háttérfeladat létrehozva')->body('Az előnézet a feldolgozó worker futásakor készül el.')->send();
     }
 
+    public function recalculateMetadataAction(): Action
+    {
+        return Action::make('recalculateMetadata')
+            ->label('Újraszámítás a jelenlegi oldaleltolással')
+            ->icon('heroicon-o-arrow-path')
+            ->visible(fn (): bool => $this->batchId !== null && static::canAccess())
+            ->disabled(fn (): bool => CatalogProcessingRun::where('batch_id', $this->batchId)
+                ->whereIn('status', ['queued', 'running', 'applying'])->exists())
+            ->requiresConfirmation()
+            ->modalHeading('Katalógusadatok újraszámítása')
+            ->modalDescription(function (): string {
+                $batch = CatalogProcessingBatch::findOrFail($this->batchId);
+
+                return 'Oldaleltolás: '.($batch->context['page_offset'] ?? 0).' → '.(int) $batch->catalog->page_offset
+                    .'. A már feltöltött PDF másolatából új, fotók nélküli munkamenet és előnézet készül. A régi futások és fotópárosítások megmaradnak. A terméktörzs csak a javaslatok későbbi alkalmazásakor változik.';
+            })
+            ->modalSubmitActionLabel('Új előnézet készítése')
+            ->action(function (): void {
+                $this->authorizeProcessing();
+                $run = app(CatalogProcessor::class)->recalculateMetadata(auth('web')->user(),
+                    CatalogProcessingBatch::findOrFail($this->batchId), $this->dpi);
+                $this->batchId = $run->batch_id;
+                $this->updatedBatchId();
+                $this->runId = $run->id;
+                Notification::make()->success()->title('Újraszámítás elindítva')
+                    ->body('Az új munkamenet előnézete a háttérben készül. Várja meg az „Előnézet kész” állapotot, majd ellenőrizze és alkalmazza a javaslatokat.')->send();
+            });
+    }
+
     public function selectAll(): void
     {
         $this->selected = $this->run()->items()->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))

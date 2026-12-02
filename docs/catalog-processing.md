@@ -73,13 +73,23 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
   Ez nem a fizikai PDF-oldalszám. Ha nem olvasható egyértelműen, a beállított
   oldaleltolásból számított oldalszám csak ellenőrizendő javaslat.
   Ha a felismerhető lábléc és a katalógus oldaleltolása ütközik, az alkalmazás
-  blokkolt: rendezze az oldaleltolást a Katalógusok törzsben, majd hozzon létre
-  új munkamenetet. A program nem változtatja meg automatikusan az oldaleltolást.
+  blokkolt: rendezze az oldaleltolást a Katalógusok törzsben, majd válassza az
+  **Újraszámítás a jelenlegi oldaleltolással** gombot a feldolgozási műveletek alatt.
+  A megerősítésben a régi és jelenlegi eltolás is látszik. Új, fotók nélküli
+  munkamenet és háttérben készülő metaadat-előnézet indul; az oldal automatikusan
+  erre vált. Várja meg az **Előnézet kész** állapotot, majd ellenőrizze és alkalmazza
+  a kijelölt javaslatokat. A PDF-et és a fotókat nem kell ismét feltölteni.
+  A szerveren a PDF-ről külön magánmásolat készül (fotómásolat nem), ezért a régi
+  munkamenet forrásainak későbbi takarítása nem teszi tönkre az új futást.
+  A régi futás, javaslatok és fotópárosítások nem változnak. A forrásmunkamenet
+  azonosítója és eredeti eltolása bekerül az új futás beállításaiba.
+  Hiányzó/módosult forrás-PDF, folyamatban lévő feldolgozás vagy megváltozott
+  szezon/márka/rendelőlaptípus esetén az újraszámítás nem indítható.
+  A program nem változtatja meg automatikusan az oldaleltolást.
   Az „Oldal eltérés” értéke = fizikai PDF-oldalszám − nyomtatott oldalszám;
   például a PDF 10. lapján nyomtatott 8 esetén **2**. Ellenőrizze több oldalon.
   Ha a régi munkamenetben van még elfogadandó fotópárosítás, azt az eltolás
-  módosítása előtt fejezze be. Az új PDF-es munkamenethez nem kell újra fotókat
-  feltölteni, a már elfogadott fotócsomagok továbbra is használhatók.
+  módosítása előtt fejezze be. A már elfogadott fotócsomagok továbbra is használhatók.
 - A csoportot a szöveges tartalomjegyzék nyomtatott kezdőoldalai alapján ajánlja,
   a következő kezdőoldal előttig. **A hibás tartalomjegyzéket nem értelmezi át
   PDF-oldalszámként és nem javítja automatikus eltolással.** Az előnézetben látszik

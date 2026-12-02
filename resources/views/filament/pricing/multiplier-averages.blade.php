@@ -47,12 +47,19 @@
             ...['pricingProjectId', 'tableFilters', 'tableSearch', 'tableColumnSearches'].map(name => wire.get(name))]);
     }
     window.addEventListener('pricing-average-selection', event => {
-        const grid = event.target.closest('[data-pricing-resizable-columns]');
+        const target = event.target;
+        const selection = event.detail;
+        // The event is dispatched inside an Alpine x-effect. Reading $wire
+        // synchronously here would subscribe that selection-only effect to
+        // persisted search fields, making every draft keystroke send a POST.
+        queueMicrotask(() => syncSelection(target, selection));
+    });
+    function syncSelection(target, selection) {
+        const grid = target.closest('[data-pricing-resizable-columns]');
         const root = grid?.closest('[wire\\:id]');
-        if (!root || !grid.querySelector('th[data-pricing-average-total]')) return;
+        if (!root?.isConnected || !grid.querySelector('th[data-pricing-average-total]')) return;
         const wire = window.Livewire?.find(root.getAttribute('wire:id'));
         if (!wire) return;
-        const selection = event.detail;
         const state = states.get(grid) || { version:0, last:null, timer:null };
         states.set(grid, state);
         const context = fingerprint(wire, grid);
@@ -76,7 +83,7 @@
                 }
             }
         }, 150);
-    });
+    }
     function initialise() {
         renderBadges();
         if (!hooksRegistered && window.Livewire?.hook) {

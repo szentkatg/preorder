@@ -1,5 +1,23 @@
 # Kisker, nagyker és disztribútori árkalkuláció
 
+## Katalógus szerinti sorrendoszlopok
+
+Minden termékszintű árképzési listában szerepel a **Katalóguscsoport sorrend**
+(`products.catalog_group_sort`) és a **Katalógus sorrend** (`products.catalog_sort`).
+A terméktörzs aktuális értékeit mutatják, egész számként. Mindkét oszlop
+kereshető, számszerűen rendezhető, ki-/bekapcsolható, áthelyezhető és
+átméretezhető. Bekapcsolt állapotban a lista Excel-exportjába is bekerülnek.
+Ez a teljes áttekintésre és az árprojekt árkalkulációs soraira is érvényes.
+
+## Keresés és átlagfrissítés (2026-12-02)
+
+A keresőbe írt érték csak Enterre vagy a mező elhagyására érvényesül.
+A kijelölést figyelő átlagfrissítés nem iratkozik fel a keresőmezők
+gépelés közbeni változásaira, korábbról megőrzött szűrés esetén sem.
+Ez közös javítás minden, háromféle fejlécátlagot megjelenítő árképzési listában.
+A böngészős regressziós teszt megőrzött főcsoportkód-kereséssel ellenőrzi
+a nulla gépelési kérést, az egyszeri Enter/mezőelhagyás kérést és a kijelölt átlag frissülését.
+
 ## Cél beszerzési ár és háromféle fejlécátlag
 
 - A cél beszerzési ár a végleges kiskerárból számolódik (manuális, majd megtartott,

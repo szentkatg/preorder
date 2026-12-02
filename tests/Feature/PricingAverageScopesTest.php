@@ -166,11 +166,13 @@ class PricingAverageScopesTest extends TestCase
         if (getenv('PRICING_AVERAGE_CAPTURE') === '1') {
             $columns = $page->instance()->getDefaultTableColumnState();
             foreach ($columns as &$column) {
-                $column['isToggled'] = in_array($column['name'], ['product.model_code', 'base_price', 'multiplier',
+                $column['isToggled'] = in_array($column['name'], ['product.model_code', 'product.itemMainGroup.code', 'base_price', 'multiplier',
                     'calculated_price', 'final_price', 'target_purchase_price', 'pricing_operations'], true);
             }
             unset($column);
             $page->call('applyTableColumnManager', $columns);
+            // Reproduce a persisted nested search, as in the reported HAR.
+            $page->searchTableColumns(['product.itemMainGroup.code' => 'B']);
             File::ensureDirectoryExists(base_path('.tmp/pricing-average-qa'));
             $response = $this->get(PricingHufRetailCalculations::getUrl())->assertOk();
             File::put(base_path('.tmp/pricing-average-qa/workbench.html'), $response->getContent());

@@ -55,6 +55,21 @@ class AdminResourceTable
                     $table->columns($ordered);
                 }
             }
+            // Shared by every model-level pricing list, including the overview
+            // and the project's calculation-row relation manager.
+            $columns = $table->getColumns();
+            $ordered = [];
+            foreach ($columns as $name => $column) {
+                $ordered[] = $column;
+                if ($name === 'product.catalog_group_name_hu') {
+                    foreach (['catalog_group_sort' => 'Katalóguscsoport sorrend', 'catalog_sort' => 'Katalógus sorrend'] as $field => $label) {
+                        if (! isset($columns['product.'.$field])) {
+                            $ordered[] = TextColumn::make('product.'.$field)->label($label)->numeric(decimalPlaces: 0)->alignEnd();
+                        }
+                    }
+                }
+            }
+            $table->columns($ordered);
         }
         AdminTableFilters::configure($table, $modelClass);
         if ($modelClass === PricingCalculationRow::class) {

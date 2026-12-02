@@ -72,6 +72,10 @@
                     @endforeach
                     <label>Oldalkép DPI <select wire:model="dpi"><option value="150">150</option><option value="200">200</option><option value="300">300</option></select></label>
                 </div>
+                @if($sourcesAvailable)
+                    <div class="catalog-toolbar" style="margin-top:8px">{{ $this->recalculateMetadataAction }}</div>
+                    <p class="catalog-note">Javított oldaleltolás után ezzel a gombbal készíthet új előnézetet, a PDF ismételt feltöltése nélkül.</p>
+                @endif
                 <p class="catalog-note" style="margin-top:8px">A gombok előnézetet készítenek, nem módosítják rögtön a törzset. Az 1. művelet külön, átnevezett fotócsomagot készít; a 4. művelet kapcsolja annak képeit a törzshöz. A 2–3. művelet új PDF-verzióval fotóátnevezés nélkül ismételhető. Nincs OCR vagy külső AI-szolgáltatás.</p>
             </div>
             <div class="catalog-toolbar">
@@ -216,7 +220,7 @@
                         <label for="proposal-exclusivity">Exkluzivitás</label><select id="proposal-exclusivity" wire:model="edit.exclusivity"><option value="">Üres – nincs jelölés</option><option value="Normál AH">Normál AH – ACTIVE</option><option value="Normál TC">Normál TC – CASUAL</option>@if(!empty($edit['exclusivity']) && !in_array($edit['exclusivity'], ['Normál AH','Normál TC']))<option value="{{ $edit['exclusivity'] }}">{{ $edit['exclusivity'] }} (meglévő érték)</option>@endif</select>
                     @endif
                 </div>
-                <p class="catalog-note">A mentés csak a javaslatot módosítja. A törzs a kijelölt javaslatok alkalmazásakor frissül. Az oldaleltolás ütközését a katalógustörzsben kell rendezni, majd új munkamenetet készíteni.</p>
+                <p class="catalog-note">A mentés csak a javaslatot módosítja. A törzs a kijelölt javaslatok alkalmazásakor frissül. Az oldaleltolás ütközését a katalógustörzsben kell rendezni, majd az „Újraszámítás a jelenlegi oldaleltolással” gombbal új előnézetet készíteni.</p>
             @elseif($run?->operation === 'photos')
                 <div class="catalog-edit">
                     <label for="proposal-product">Termék</label><select id="proposal-product" wire:model.live="edit.product_id" required><option value="">Válasszon…</option>@foreach($products as $product)<option value="{{ $product->id }}">{{ $product->model_code }} – {{ $product->name_hu }}</option>@endforeach</select>

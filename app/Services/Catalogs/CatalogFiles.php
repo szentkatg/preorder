@@ -118,12 +118,17 @@ class CatalogFiles
         return $images;
     }
 
-    public function verifyBatch(CatalogProcessingBatch $batch): void
+    public function verifyPdf(CatalogProcessingBatch $batch): void
     {
         if (! is_file($this->path($batch->pdf_path))
             || hash_file('sha256', $this->path($batch->pdf_path)) !== $batch->pdf_sha256) {
             throw new CatalogProcessingException('A feltöltött PDF hiányzik vagy megváltozott.');
         }
+    }
+
+    public function verifyBatch(CatalogProcessingBatch $batch): void
+    {
+        $this->verifyPdf($batch);
         foreach ($batch->images as $image) {
             if (! is_file($this->path($image['path'])) || hash_file('sha256', $this->path($image['path'])) !== $image['sha256']) {
                 throw new CatalogProcessingException('Egy feltöltött kép hiányzik vagy megváltozott.');

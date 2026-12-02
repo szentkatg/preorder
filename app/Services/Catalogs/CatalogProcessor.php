@@ -81,6 +81,50 @@ class CatalogProcessor
             ->where('order_sheet_type_id', $batch->context['order_sheet_type_id']);
     }
 
+    public function recalculateMetadata(User $user, CatalogProcessingBatch $source, int $dpi = 300): CatalogProcessingRun
+    {
+        $this->authorize($user);
+        $newBatch = null;
+        try {
+            return DB::transaction(function () use ($user, $source, $dpi, &$newBatch) {
+                $source = CatalogProcessingBatch::whereKey($source->id)->lockForUpdate()->firstOrFail();
+                $catalog = Catalog::whereKey($source->catalog_id)->lockForUpdate()->firstOrFail();
+                foreach (['season_id', 'brand_id', 'order_sheet_type_id'] as $field) {
+                    if ((int) $source->context[$field] !== (int) $catalog->{$field}) {
+                        $this->invalid('A katalógus szezonja, márkája vagy rendelőlaptípusa megváltozott. Ehhez töltsön fel új munkamenetet.');
+                    }
+                }
+                if (CatalogProcessingRun::whereIn('status', ['queued', 'running', 'applying'])
+                    ->whereHas('batch', fn ($query) => $query->where('catalog_id', $catalog->id)->where('pdf_sha256', $source->pdf_sha256))->exists()) {
+                    $this->invalid('Ehhez a PDF-hez már folyamatban van egy művelet. Várja meg a befejezést.');
+                }
+                try {
+                    $this->files->verifyPdf($source);
+                } catch (CatalogProcessingException $exception) {
+                    $this->invalid($exception->getMessage());
+                }
+                // A private PDF-only copy keeps cleanup independent of the old
+                // photo workflow, without uploading or duplicating the photos.
+                $newBatch = $this->createBatch($user, $catalog,
+                    new UploadedFile($this->files->path($source->pdf_path), $source->name, 'application/pdf', null, true), [], null);
+                if ($newBatch->pdf_sha256 !== $source->pdf_sha256) {
+                    $this->invalid('A feltöltött PDF másolás közben megváltozott.');
+                }
+                $run = $this->start($user, $newBatch, 'metadata', $dpi);
+                $run->update(['settings' => $run->settings + ['source_batch_id' => $source->id,
+                    'source_page_offset' => $source->context['page_offset']]]);
+
+                return $run;
+            });
+        } catch (\Throwable $exception) {
+            if ($newBatch && ! CatalogProcessingBatch::whereKey($newBatch->id)->exists()) {
+                // Only this operation's newly created UUID directory is removed.
+                Storage::disk('local')->deleteDirectory(dirname($newBatch->pdf_path));
+            }
+            throw $exception;
+        }
+    }
+
     public function start(User $user, CatalogProcessingBatch $batch, string $operation, int $dpi = 300): CatalogProcessingRun
     {
         $this->authorize($user);
@@ -106,7 +150,7 @@ class CatalogProcessor
             return $batch->runs()->create(['created_by' => $user->id, 'operation' => $operation,
                 'status' => 'queued', 'settings' => ['dpi' => $dpi]]);
         });
-        ProcessCatalog::dispatch($run->id)->onConnection('catalog_processing')->onQueue('catalog-processing');
+        ProcessCatalog::dispatch($run->id)->onConnection('catalog_processing')->onQueue('catalog-processing')->afterCommit();
 
         return $run;
     }
@@ -372,7 +416,7 @@ class CatalogProcessor
                         Gate::forUser($user)->authorize('update', $product);
                         $this->assertSame($item->before, $this->productValues($product, array_keys($item->before)));
                         if ($item->evidence['metadata']['page_mapping_conflict'] ?? false) {
-                            $this->invalid('A nyomtatott oldalszám nem egyezik az oldaleltolással. Javítsa a katalógus oldaleltolását és készítsen új munkamenetet.');
+                            $this->invalid('A nyomtatott oldalszám nem egyezik az oldaleltolással. Javítsa a katalógus oldaleltolását, majd válassza az „Újraszámítás a jelenlegi oldaleltolással” gombot.');
                         }
                         if (! isset($item->proposal['catalog_page'], $item->proposal['catalog_sort']) || $item->proposal['catalog_page'] < 1) {
                             $this->invalid('Hiányzó vagy érvénytelen oldalszám.');

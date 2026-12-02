@@ -32,6 +32,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class CatalogProcessingTest extends TestCase
@@ -481,6 +482,139 @@ class CatalogProcessingTest extends TestCase
         $this->catalog->update(['page_offset' => 2]);
         $this->expectException(ValidationException::class);
         $this->processor->start($this->admin, $this->batch, 'metadata');
+    }
+
+    public function test_offset_recalculation_copies_only_the_pdf_and_preserves_old_previews_and_photos(): void
+    {
+        $oldRun = $this->ready('photos');
+        $oldItem = $this->uncertainPhoto($oldRun);
+        $oldBatch = $this->batch->fresh()->getAttributes();
+        $oldItemData = $oldItem->fresh()->getAttributes();
+        $productBefore = $this->product->fresh()->getAttributes();
+        $this->catalog->update(['page_offset' => 2]);
+
+        $run = $this->processor->recalculateMetadata($this->admin, $this->batch, 150);
+        $newBatch = $run->batch;
+        $this->assertNotSame($this->batch->id, $newBatch->id);
+        $this->assertSame(2, $newBatch->context['page_offset']);
+        $this->assertSame('metadata', $run->operation);
+        $this->assertSame('queued', $run->status);
+        $this->assertSame(['dpi' => 150, 'source_batch_id' => $this->batch->id, 'source_page_offset' => 0], $run->settings);
+        $this->assertSame([], $newBatch->images);
+        $this->assertNotSame($this->batch->pdf_path, $newBatch->pdf_path);
+        $this->assertSame($this->batch->pdf_sha256, $newBatch->pdf_sha256);
+        Storage::disk('local')->assertExists([$this->batch->pdf_path, $newBatch->pdf_path]);
+        $this->assertSame($oldBatch, $this->batch->fresh()->getAttributes());
+        $this->assertSame($oldItemData, $oldItem->fresh()->getAttributes());
+        $this->assertSame($productBefore, $this->product->fresh()->getAttributes());
+        Queue::assertPushed(ProcessCatalog::class, fn ($job) => $job->runId === $run->id && ! $job->apply && $job->afterCommit);
+    }
+
+    public function test_offset_button_requires_confirmation_then_opens_the_new_preview(): void
+    {
+        $oldRun = $this->ready();
+        $this->catalog->update(['page_offset' => 2]);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $oldRun->id)
+            ->assertSee('Újraszámítás a jelenlegi oldaleltolással')
+            ->mountAction('recalculateMetadata')->assertActionMounted('recalculateMetadata');
+        $this->assertStringContainsString('Oldaleltolás: 0 → 2', $page->instance()->getMountedAction()->getModalDescription());
+        $this->assertDatabaseCount('catalog_processing_batches', 1);
+        $page->callMountedAction()->assertHasNoErrors();
+        $newRun = CatalogProcessingRun::latest('id')->firstOrFail();
+        $page->assertSet('batchId', $newRun->batch_id)->assertSet('runId', $newRun->id)->assertSet('selected', [])
+            ->assertSee('Feldolgozásra vár');
+        $this->assertNotSame($this->batch->id, $newRun->batch_id);
+    }
+
+    public function test_offset_recalculation_proposals_apply_using_the_new_context(): void
+    {
+        $this->product->update(['catalog_page' => 1]);
+        $this->catalog->update(['page_offset' => 2]);
+        $run = $this->processor->recalculateMetadata($this->admin, $this->batch);
+        $run->update(['status' => 'ready', 'summary' => ['page_count' => 10]]);
+        $item = $this->metadataItem($run, ['catalog_page' => 2, 'page_source' => 'footer',
+            'page_mapping_conflict' => false, 'issues' => []]);
+        $this->assertSame(1, $this->product->fresh()->catalog_page);
+        $this->apply($run, [$item->id]);
+        $this->assertSame('applied', $run->fresh()->status);
+        $this->assertSame(2, $this->product->fresh()->catalog_page);
+        $this->assertSame(20, $this->product->fresh()->catalog_sort);
+        $this->assertSame(0, $this->batch->fresh()->context['page_offset']);
+    }
+
+    public function test_offset_recalculation_blocks_duplicate_pending_work(): void
+    {
+        $this->catalog->update(['page_offset' => 2]);
+        $this->processor->recalculateMetadata($this->admin, $this->batch);
+        try {
+            $this->processor->recalculateMetadata($this->admin, $this->batch);
+            $this->fail('A duplicate background operation must be rejected.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('folyamatban', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('catalog_processing_batches', 2);
+        $this->assertDatabaseCount('catalog_processing_runs', 1);
+    }
+
+    public function test_offset_recalculation_rejects_a_changed_catalog_scope(): void
+    {
+        $this->catalog->update(['season_id' => Season::create(['code' => 'W28', 'name' => 'Next'])->id]);
+        $this->expectException(ValidationException::class);
+        $this->processor->recalculateMetadata($this->admin, $this->batch);
+    }
+
+    public function test_offset_recalculation_rejects_a_changed_source_pdf(): void
+    {
+        Storage::disk('local')->put($this->batch->pdf_path, '%PDF-changed');
+        $this->expectException(ValidationException::class);
+        $this->processor->recalculateMetadata($this->admin, $this->batch);
+    }
+
+    public function test_failed_offset_recalculation_removes_only_the_new_pdf_copy(): void
+    {
+        $this->catalog->update(['page_offset' => 2]);
+        $before = Storage::disk('local')->allFiles('catalog-processing/sources');
+        try {
+            $this->processor->recalculateMetadata($this->admin, $this->batch, 999);
+            $this->fail('Invalid DPI must not queue a job or leave a copy behind.');
+        } catch (ValidationException) {
+            $this->assertDatabaseCount('catalog_processing_batches', 1);
+            $this->assertDatabaseCount('catalog_processing_runs', 0);
+            $this->assertSame($before, Storage::disk('local')->allFiles('catalog-processing/sources'));
+            Queue::assertNothingPushed();
+        }
+    }
+
+    public function test_cleaning_old_sources_does_not_remove_the_recalculation_pdf(): void
+    {
+        $oldRun = $this->ready();
+        $this->catalog->update(['page_offset' => 2]);
+        $newRun = $this->processor->recalculateMetadata($this->admin, $this->batch);
+        app(CatalogCleanup::class)->clean($this->admin, $oldRun, true);
+        Storage::disk('local')->assertMissing($this->batch->pdf_path);
+        Storage::disk('local')->assertExists($newRun->batch->pdf_path);
+        $this->assertSame('queued', $newRun->fresh()->status);
+    }
+
+    public function test_offset_recalculation_keeps_processing_and_apply_permissions_separate(): void
+    {
+        $user = User::factory()->create();
+        try {
+            $this->processor->recalculateMetadata($user, $this->batch);
+            $this->fail('Preview must require catalog-processing access.');
+        } catch (HttpException|AuthorizationException) {
+            $this->assertDatabaseCount('catalog_processing_batches', 1);
+        }
+        $role = Role::findOrCreate('catalog_offset_reviewer', 'web');
+        $role->givePermissionTo('Process:Catalog');
+        $user->assignRole($role);
+        $this->catalog->update(['page_offset' => 2]);
+        $run = $this->processor->recalculateMetadata($user, $this->batch);
+        $this->assertSame($user->id, $run->created_by);
+        $run->update(['status' => 'ready']);
+        $item = $this->proposal($run);
+        $this->expectException(AuthorizationException::class);
+        $this->processor->requestApply($user, $run, [$item->id]);
     }
 
     public function test_scope_checks_reject_product_from_other_season_when_editing_a_photo(): void
