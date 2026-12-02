@@ -22,6 +22,8 @@ use Filament\Forms;
 use Filament\Pages\Page;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -203,12 +205,24 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             return;
         }
 
-        DB::transaction(function () {
-            $this->importProducts($this->sheets['products'] ?? []);
-            $this->importColors($this->sheets['colors'] ?? []);
-            $this->importSkus($this->sheets['skus'] ?? []);
-            $this->importAssortments($this->sheets['assortments'] ?? []);
-        });
+        $validationStatistics = $this->statistics;
+        try {
+            DB::transaction(function () {
+                $this->importProducts($this->sheets['products'] ?? []);
+                $this->importColors($this->sheets['colors'] ?? []);
+                $this->importSkus($this->sheets['skus'] ?? []);
+                $this->importAssortments($this->sheets['assortments'] ?? []);
+            });
+        } catch (\Throwable $exception) {
+            $reference = (string) Str::uuid();
+            Log::error('Terméktörzsimport sikertelen', ['import_reference' => $reference, 'exception' => $exception]);
+            $this->statistics = $validationStatistics + ['Import státusz' => 'Sikertelen – a módosítások visszavonva'];
+            $this->addFatalError('Az adatmentés megszakadt. Az importálás módosításait visszavontuk. '
+                .'A részletes ok a szervernaplóban található. Hibakód: '.$reference);
+            $this->syncValidationErrors();
+
+            return;
+        }
 
         $this->statistics['Import státusz'] = 'Sikeres';
     }
@@ -328,7 +342,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         $seenModelCodes = [];
 
         foreach ($this->sheets['products'] ?? [] as $index => $row) {
-            $rowNumber = $index + 2;
+            $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
 
             if (! $modelCode) {
@@ -342,6 +356,11 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             }
 
             $seenModelCodes[$modelCode] = true;
+
+            foreach (['catalog_group_sort', 'catalog_sort', 'catalog_page'] as $field) {
+                $this->validateIntegerValue($modelCode, $row, $field, "products {$rowNumber}. sor",
+                    $field === 'catalog_sort' ? 0 : -2147483648, $field === 'catalog_sort' ? 4294967295 : 2147483647);
+            }
 
             if (array_key_exists('visible_to_partners', $row)) {
                 try {
@@ -383,7 +402,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         }
 
         foreach ($this->sheets['colors'] ?? [] as $index => $row) {
-            $rowNumber = $index + 2;
+            $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
             $colorCode = $this->nullIfEmpty($row['color_code'] ?? null);
 
@@ -401,6 +420,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
 
             $this->validateRequiredValue($modelCode, $row, 'name_hu', "colors {$rowNumber}. sor: hiányzó name_hu");
             $this->validateSharedName($modelCode, $row, 'name', "colors {$rowNumber}. sor");
+            $this->validateIntegerValue($modelCode, $row, 'sort_order', "colors {$rowNumber}. sor");
 
             $imageUrl = $this->nullIfEmpty($row['image_url'] ?? null);
 
@@ -416,7 +436,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         $seenSkuCodes = [];
 
         foreach ($this->sheets['skus'] ?? [] as $index => $row) {
-            $rowNumber = $index + 2;
+            $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
             $colorCode = $this->nullIfEmpty($row['color_code'] ?? null);
             $sizeCode = $this->nullIfEmpty($row['size_code'] ?? null);
@@ -452,11 +472,12 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         }
 
         foreach ($this->sheets['assortments'] ?? [] as $index => $row) {
-            $rowNumber = $index + 2;
+            $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
             $assortmentSkuCode = $this->nullIfEmpty($row['assortment_sku_code'] ?? null);
             $componentSkuCode = $this->nullIfEmpty($row['component_sku_code'] ?? null);
             $quantity = (int) ($row['quantity'] ?? 0);
+            $this->validateIntegerValue($modelCode, $row, 'quantity', "assortments {$rowNumber}. sor", 1);
 
             if (! $modelCode) {
                 $this->addRowError(null, "assortments {$rowNumber}. sor: hiányzó model_code");
@@ -512,9 +533,9 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                 'size_range_id' => $sizeRangeCode ? $sizeRanges->get($sizeRangeCode)?->id : null,
                 'name_hu' => $row['name_hu'],
                 'catalog_group_name_hu' => $this->nullIfEmpty($row['catalog_group_name_hu'] ?? null),
-                'catalog_group_sort' => (int) ($row['catalog_group_sort'] ?? 0),
-                'catalog_sort' => $this->nullIfEmpty($row['catalog_sort'] ?? null),
-                'catalog_page' => $this->nullIfEmpty($row['catalog_page'] ?? null),
+                'catalog_group_sort' => $this->integerValue($row['catalog_group_sort'] ?? null) ?? 0,
+                'catalog_sort' => $this->integerValue($row['catalog_sort'] ?? null, 0, 4294967295),
+                'catalog_page' => $this->integerValue($row['catalog_page'] ?? null),
                 'active' => $this->boolValue($row['active'] ?? true),
             ];
 
@@ -777,8 +798,8 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                     // Preserve native Excel FALSE/0 rather than treating formatted false as a blank cell.
                     $item[$header] = $sheet->getCell($column.($rowIndex + 2))->getCalculatedValue();
                 }
-                if ($header === 'promised_delivery_date') {
-                    // Keep Excel date serials independent of locale/display formatting.
+                if (in_array($header, ['promised_delivery_date', 'catalog_group_sort', 'catalog_sort', 'catalog_page', 'sort_order', 'quantity'], true)) {
+                    // Keep date serials and integer cells independent of locale/display formatting.
                     // Other columns retain their formatting (for example zero-padded codes).
                     $rawValue = $sheet->getCell($column.($rowIndex + 2))->getCalculatedValue();
                     if (is_numeric($rawValue)) {
@@ -792,11 +813,36 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                 ->isNotEmpty();
 
             if ($hasValue) {
+                $item['_source_row_number'] = $rowIndex + 2;
                 $result[] = $item;
             }
         }
 
         return $result;
+    }
+
+    private function integerValue(mixed $value, int $min = -2147483648, int $max = 2147483647): ?int
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return null;
+        }
+        if (! is_scalar($value) || is_bool($value) || ! preg_match('/^[+-]?\d+$/D', trim((string) $value))
+            || (float) $value < $min || (float) $value > $max) {
+            throw new InvalidArgumentException("Egész szám szükséges ({$min} és {$max} között).");
+        }
+
+        return (int) $value;
+    }
+
+    private function validateIntegerValue(?string $modelCode, array $row, string $field, string $context,
+        int $min = -2147483648, int $max = 2147483647): void
+    {
+        try {
+            $this->integerValue($row[$field] ?? null, $min, $max);
+        } catch (InvalidArgumentException $exception) {
+            $value = mb_substr(is_scalar($row[$field]) ? (string) $row[$field] : '[nem szám]', 0, 100);
+            $this->addRowError($modelCode, "{$context} (modell: {$modelCode}): hibás {$field}: „{$value}”. ".$exception->getMessage());
+        }
     }
 
     protected function validateRequiredValue(?string $modelCode, array $row, string $column, string $message): void

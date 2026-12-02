@@ -1,5 +1,24 @@
 # Letölthető admin importminták
 
+## Terméktörzs: egész számok ellenőrzése és importhibák
+
+A `products` lapon a `catalog_page` (katalógusoldal), `catalog_sort` (modellsorrend)
+és `catalog_group_sort` (csoportsorrend), valamint a `colors.sort_order` egész számot
+vár. Az opcionális cellák üresek lehetnek. A `catalog_sort` nem lehet negatív.
+A gyűjtő összetevőjének `assortments.quantity` értéke pozitív egész darabszám.
+Szöveg, tört vagy az adatbázismező tartományán kívüli szám már validáláskor sorhibát
+okoz: a munkalap, az eredeti Excel-sorszám (üres sorok után is), a modellkód,
+az oszlop és a hibás érték látható. A hibás modell és kapcsolódó sorai kimaradnak;
+a korábbi, érvényes modelleket betöltő működés nem változik. Nincs csendes csonkolás
+vagy szöveg → nulla konverzió. Például a `NOFRI` nem érvényes katalógusoldal.
+
+A valódi Excel-számcellák nyers számértékét használjuk: egy egész szám pusztán
+megjelenítési tizedesjegyek vagy ezreselválasztó miatt nem lesz hibás.
+Ha a validálás után váratlan adatmentési hiba történik, a teljes mentési tranzakció
+visszagördül. Az oldal általános betöltési hiba helyett biztonságos hibaüzenetet és
+naplóhivatkozási hibakódot mutat; visszavont létrehozási/frissítési számlálókat nem
+jelez sikeresnek. A részletes kivétel csak a privát szervernaplóba kerül.
+
 ## Modellszintű exkluzivitás (2026-11-23)
 
 A terméktörzs `exclusivity` mezője opcionális, legfeljebb 100 karakteres szöveg

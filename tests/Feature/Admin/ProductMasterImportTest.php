@@ -7,6 +7,7 @@ use App\Models\Color;
 use App\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
@@ -168,14 +169,14 @@ class ProductMasterImportTest extends TestCase
                 return $this->sheetToRows($sheet);
             }
 
-            public function validateProductRows(array $rows, array $colors = []): array
+            public function validateProductRows(array $rows, array $colors = [], array $skus = [], array $assortments = []): array
             {
                 $this->resetImportState();
                 $this->sheets = [
                     'products' => $rows,
                     'colors' => $colors,
-                    'skus' => [],
-                    'assortments' => [],
+                    'skus' => $skus,
+                    'assortments' => $assortments,
                 ];
                 $this->validateRows();
 
@@ -192,6 +193,132 @@ class ProductMasterImportTest extends TestCase
                 $this->importColors($rows);
             }
         };
+    }
+
+    #[DataProvider('invalidIntegerFields')]
+    public function test_invalid_integer_fields_report_model_and_field_before_any_model_update(string $field, mixed $value): void
+    {
+        $this->createProductReferences();
+        $row = ['model_code' => 'TEST001', 'season_code' => 'S01', 'brand_code' => 'BR', 'order_sheet_type_code' => 'STD',
+            'item_main_group_code' => 'TST', 'name_hu' => 'Eredeti termék', 'catalog_page' => 12, 'active' => 1];
+        $page = $this->importPage();
+        $page->importProductRows([$row]);
+        $bad = array_replace($row, [$field => $value, 'name_hu' => 'Nem menthető']);
+        $errors = $page->validateProductRows([$bad]);
+        $message = implode(' ', $errors);
+        $this->assertStringContainsString('products 2. sor', $message);
+        $this->assertStringContainsString('TEST001', $message);
+        $this->assertStringContainsString($field, $message);
+        $page->importProductRows([$bad]);
+        $product = Product::where('model_code', 'TEST001')->sole();
+        $this->assertSame('Eredeti termék', $product->name_hu);
+        $this->assertEquals(12, $product->catalog_page);
+    }
+
+    public static function invalidIntegerFields(): array
+    {
+        return [
+            'reported import error' => ['catalog_page', 'NOFRI'],
+            'fractional page' => ['catalog_page', 12.5],
+            'page overflow' => ['catalog_page', '2147483648'],
+            'page underflow' => ['catalog_page', '-2147483649'],
+            'not a scalar' => ['catalog_page', ['12']],
+            'page boolean' => ['catalog_page', true],
+            'fractional group sort' => ['catalog_group_sort', '2.5'],
+            'text group sort' => ['catalog_group_sort', 'FIRST'],
+            'negative unsigned sort' => ['catalog_sort', -1],
+            'sort overflow' => ['catalog_sort', '4294967296'],
+            'text sort' => ['catalog_sort', 'LAST'],
+        ];
+    }
+
+    public function test_integer_validation_accepts_blanks_whole_numbers_and_database_bounds(): void
+    {
+        $this->createProductReferences();
+        $page = $this->importPage();
+        $base = ['model_code' => 'TEST001', 'season_code' => 'S01', 'brand_code' => 'BR', 'order_sheet_type_code' => 'STD',
+            'item_main_group_code' => 'TST', 'name_hu' => 'Termék', 'active' => 1];
+        foreach ([['catalog_page' => null, 'catalog_sort' => '', 'catalog_group_sort' => ' '],
+            ['catalog_page' => 12.0, 'catalog_sort' => ' 0010 ', 'catalog_group_sort' => 0],
+            ['catalog_page' => '2147483647', 'catalog_sort' => '4294967295', 'catalog_group_sort' => '-2147483648']] as $fields) {
+            $row = $base + $fields;
+            $this->assertSame([], $page->validateProductRows([$row]));
+            $page->importProductRows([$row]);
+        }
+        $product = Product::where('model_code', 'TEST001')->sole();
+        $this->assertEquals(2147483647, $product->catalog_page);
+        $this->assertEquals(4294967295, $product->catalog_sort);
+    }
+
+    public function test_formatted_excel_numbers_are_read_as_numbers_and_error_keeps_physical_row_after_blanks(): void
+    {
+        $this->createProductReferences();
+        $sheet = (new Spreadsheet)->getActiveSheet();
+        $sheet->fromArray([['model_code', 'catalog_page'], [null, null], ['TEST001', 12], ['TEST002', 'NOFRI']]);
+        $sheet->getStyle('B3')->getNumberFormat()->setFormatCode('#,##0.00');
+        $page = $this->importPage();
+        $rows = $page->rowsFromSheet($sheet);
+        $this->assertEquals(12, $rows[0]['catalog_page']);
+        $this->assertSame(3, $rows[0]['_source_row_number']);
+        $base = ['season_code' => 'S01', 'brand_code' => 'BR', 'order_sheet_type_code' => 'STD',
+            'item_main_group_code' => 'TST', 'name_hu' => 'Termék', 'active' => 1];
+        $rows = array_map(fn ($row) => $row + $base, $rows);
+        $errors = $page->validateProductRows($rows);
+        $this->assertStringContainsString('products 4. sor (modell: TEST002): hibás catalog_page', implode(' ', $errors));
+        $page->importProductRows($rows);
+        $this->assertDatabaseHas('products', ['model_code' => 'TEST001', 'catalog_page' => 12]);
+        $this->assertDatabaseMissing('products', ['model_code' => 'TEST002']);
+    }
+
+    public function test_failed_import_rolls_back_earlier_writes_and_returns_a_safe_error_instead_of_a_failed_page(): void
+    {
+        $this->createProductReferences();
+        Log::spy();
+        $page = new class extends ProductMasterImport
+        {
+            public function validateImport(): void
+            {
+                $this->resetImportState();
+                $this->statistics = ['Validálás státusz' => 'Kész'];
+                $this->sheets = ['products' => [['model_code' => 'ROLLBACK', 'season_code' => 'S01', 'brand_code' => 'BR',
+                    'order_sheet_type_code' => 'STD', 'item_main_group_code' => 'TST', 'name_hu' => 'Visszavonandó']]];
+            }
+
+            protected function importColors(array $rows): void
+            {
+                throw new \RuntimeException('private SQL diagnostic with sensitive internal details');
+            }
+        };
+        $page->import();
+        $this->assertDatabaseMissing('products', ['model_code' => 'ROLLBACK']);
+        $this->assertStringStartsWith('Sikertelen', $page->statistics['Import státusz']);
+        $this->assertArrayNotHasKey('Termékek létrehozva', $page->statistics);
+        $this->assertStringContainsString('Hibakód:', implode(' ', $page->fatalValidationErrors));
+        $this->assertStringNotContainsString('private SQL', implode(' ', $page->validationErrors));
+        $this->assertSame($page->fatalValidationErrors, $page->validationErrors);
+        Log::shouldHaveReceived('error')->once()->withArgs(fn ($message, $context) => $message === 'Terméktörzsimport sikertelen'
+            && isset($context['import_reference'], $context['exception']));
+    }
+
+    public function test_invalid_color_sort_and_fractional_assortment_quantity_reject_their_entire_model(): void
+    {
+        $this->createProductReferences();
+        $product = ['model_code' => 'TEST001', 'season_code' => 'S01', 'brand_code' => 'BR', 'order_sheet_type_code' => 'STD',
+            'item_main_group_code' => 'TST', 'name_hu' => 'Termék'];
+        $color = ['model_code' => 'TEST001', 'color_code' => 'BK', 'name_hu' => 'BLACK', 'sort_order' => 'FIRST'];
+        $page = $this->importPage();
+        $errors = $page->validateProductRows([$product], [$color]);
+        $this->assertStringContainsString('colors 2. sor (modell: TEST001): hibás sort_order', implode(' ', $errors));
+        $page->importProductRows([$product]);
+        $page->importColorRows([$color]);
+        $this->assertDatabaseMissing('products', ['model_code' => 'TEST001']);
+        $color['sort_order'] = 1;
+        $skus = array_map(fn ($code) => ['model_code' => 'TEST001', 'color_code' => 'BK', 'sku_code' => $code, 'sku_name' => $code], ['PACK', 'EACH']);
+        $errors = $page->validateProductRows([$product], [$color], $skus, [['model_code' => 'TEST001',
+            'assortment_sku_code' => 'PACK', 'component_sku_code' => 'EACH', 'quantity' => 2.5]]);
+        $this->assertStringContainsString('assortments 2. sor (modell: TEST001): hibás quantity', implode(' ', $errors));
+        $page->importProductRows([$product]);
+        $this->assertDatabaseMissing('products', ['model_code' => 'TEST001']);
     }
 
     #[DataProvider('legacyNames')]
