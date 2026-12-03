@@ -18,6 +18,34 @@ partneroldali láthatóság, exkluzivitás, főcsoportkód-minta. A láthatósá
 a már meglévő termékek új mezőjét igazra állítja; más meglévő oszlop nem változik.
 Új migrációkhoz a telepítési szabály külön kódellenőrzése szükséges.
 
+## Katalógusfeldolgozás és névvel mentett oszlopnézetek első kiadása
+
+Két külön, fájlnévvel és SHA256-tal rögzített kivétel:
+`-PrepareCatalogProcessing` és `-PrepareAdminColumnPresets`. Együtt is
+használhatók; az auditmigrációval viszont nem kombinálhatók.
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Check -Commit A_TESZTELT_COMMIT -PrepareCatalogProcessing -PrepareAdminColumnPresets
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode PrepareCatalog -Commit A_TESZTELT_COMMIT -PrepareCatalogProcessing -PrepareAdminColumnPresets
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Deploy -Commit A_TESZTELT_COMMIT -PrepareCatalogProcessing -PrepareAdminColumnPresets
+```
+
+A PrepareCatalog maintenance és kód-/adatbázisváltás nélkül külön privát Python
+venv-et készít. Csak a teszten már használt `pypdfium2==5.14.0` és `Pillow==13.0.0`
+csomagokat másolja át, minden csomagfájlt a RECORD SHA256 értékével ellenőrizve.
+Üzleti fájlokat, katalógusokat és termékképeket nem másol; nem módosít rendszer-Pythont,
+`.env`-et, `.htaccess`-t vagy feltöltési INI-beállításokat. A korábbi crontabot privát
+mentésbe teszi és változatlanul megtartja; egy külön, flock-védett, percenkénti
+éles queue-indítót ad hozzá. Az új indító a sikeres adatbázis-ellenőrzésig nem dolgozik.
+A NAS/teszt futtatók célpontlistája továbbra sem engedi az éles rendszert.
+
+Mentés után csak a két felülvizsgált migráció futhat: négy üres új tábla, két
+katalógusjogosultság és két migrációs sor jelenhet meg. Meglévő adatok,
+jogosultságok és hozzárendelések változatlanságát lenyomat ellenőrzi. Az éles
+HTTP-próba a partneroldali szerepköröket is végigpróbálja, adatbázis-visszagörgetéssel;
+a végső ellenőrzés valódi, nem-root workerrel futtatott szintetikus PDF-próbát végez.
+Megszakadás utáni Resume ugyanazokat az előkészítési kapcsolókat igényli.
+
 A rendelési eseménynapló migrációja külön előkészített kivétel. Csak az alábbi
 kapcsolóval engedélyezett, és a teszten már futó fájl SHA-256 lenyomatát is
 ellenőrizzük (nem elegendő az azonos fájlnév):
