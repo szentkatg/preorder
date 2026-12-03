@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\GuardsCatalogDeletion;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 class Sku extends Model
 {
+    use GuardsCatalogDeletion;
+
     public function scopeForPartnerOrder(Builder $query, Order $order): Builder
     {
         return $query->whereHas('product', fn (Builder $product) => $product->visibleToPartners()

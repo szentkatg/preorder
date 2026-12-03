@@ -2,10 +2,10 @@
 
 namespace App\Filament\Resources\Products\Pages;
 
+use App\Filament\Actions\CatalogDeleteAction as DeleteAction;
 use App\Filament\Resources\Products\ProductResource;
 use App\Services\ProductSkuSyncService;
 use Filament\Actions\Action;
-use Filament\Actions\DeleteAction;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 
@@ -38,9 +38,9 @@ class EditProduct extends EditRecord
                     Notification::make()
                         ->title('SKU szinkron kész')
                         ->body(
-                            'Létrehozva: ' . $result['created'] .
-                            ', frissítve: ' . $result['updated'] .
-                            ', inaktiválva: ' . $result['deactivated']
+                            'Létrehozva: '.$result['created'].
+                            ', frissítve: '.$result['updated'].
+                            ', inaktiválva: '.$result['deactivated']
                         )
                         ->success()
                         ->send();

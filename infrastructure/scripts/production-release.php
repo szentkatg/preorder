@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 // Combined with the pure backup helpers by deploy-production.ps1, never routed through the NAS/staging target map.
-function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false): array
+function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false): array
 {
     return [
         '2026_11_23_130000_add_partner_visibility_to_products_table',
@@ -21,13 +21,15 @@ function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool
         ...($prepareOrderStatusAudit ? [basename(preorderAuditMigrationPath(), '.php')] : []),
         ...($prepareCatalog ? [basename(preorderCatalogMigrationPath(), '.php')] : []),
         ...($prepareColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : []),
+        ...($prepareCatalogGuards ? [basename(preorderCatalogGuardsMigrationPath(), '.php')] : []),
     ];
 }
 
-function productionReleasePaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false): void
+function productionReleasePaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false): void
 {
     syncGuard(! $prepareOrderStatusAudit || (! $prepareCatalog && ! $prepareColumnPresets), 'Prepare audit migration separately');
-    $approved = array_map(fn ($name) => 'database/migrations/'.$name.'.php', productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets));
+    syncGuard(! $prepareCatalogGuards || (! $prepareOrderStatusAudit && ! $prepareCatalog && ! $prepareColumnPresets), 'Prepare catalog deletion guards separately');
+    $approved = array_map(fn ($name) => 'database/migrations/'.$name.'.php', productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards));
     preorderReleaseCheckPaths(array_values(array_diff($paths, $approved)));
 }
 
@@ -66,6 +68,7 @@ try {
     $prepareOrderStatusAudit = '__PREPARE_ORDER_STATUS_AUDIT__' === '1';
     $prepareCatalog = '__PREPARE_CATALOG_PROCESSING__' === '1';
     $prepareColumnPresets = '__PREPARE_ADMIN_COLUMN_PRESETS__' === '1';
+    $prepareCatalogGuards = '__PREPARE_CATALOG_DELETION_GUARDS__' === '1';
     syncGuard(in_array($mode, ['inspect', 'backup', 'deploy', 'verify', 'smoke', 'health', 'catalog-runtime'], true), 'Invalid production phase');
     syncGuard((bool) preg_match('/^[a-f0-9]{40}$/D', $expected), 'Invalid production commit');
     syncGuard((bool) preg_match('/^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/D', $runId), 'Invalid production run identifier');
@@ -94,13 +97,20 @@ try {
     // Inspect using the already deployed staging repository, without fetching into production.
     syncRead(['git', 'merge-base', '--is-ancestor', $head, $expected], $stage);
     $changes = array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $head, $expected], $stage)));
-    productionReleasePaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets);
+    productionReleasePaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards);
     $applied = $db->query('SELECT migration FROM migrations ORDER BY migration')->fetchAll(PDO::FETCH_COLUMN);
     $targetFiles = array_map(fn ($file) => basename($file, '.php'), glob($stage.'/database/migrations/*.php'));
     $pending = array_values(array_diff($targetFiles, $applied));
-    syncGuard(array_diff($pending, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets)) === [], 'Unapproved pending production migration');
+    syncGuard(array_diff($pending, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards)) === [], 'Unapproved pending production migration');
     $needsCatalogMigration = $prepareCatalog && in_array(basename(preorderCatalogMigrationPath(), '.php'), $pending, true);
     $needsColumnPresets = $prepareColumnPresets && in_array(basename(preorderColumnPresetsMigrationPath(), '.php'), $pending, true);
+    $needsCatalogGuards = $prepareCatalogGuards && in_array(basename(preorderCatalogGuardsMigrationPath(), '.php'), $pending, true);
+    if ($needsCatalogGuards) {
+        preorderCatalogGuardsPreflight($db);
+    }
+    if ($prepareCatalogGuards) {
+        preorderCatalogGuardsMigrationValidate(file_get_contents($stage.'/'.preorderCatalogGuardsMigrationPath()));
+    }
     if ($prepareCatalog) {
         preorderCatalogMigrationValidate(file_get_contents($stage.'/'.preorderCatalogMigrationPath()));
     }
@@ -213,9 +223,10 @@ try {
                 'migration_fingerprint' => syncFingerprint($db, 'migrations'),
                 'batch' => (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1,
             ] : null,
-            'additive_preparation' => ($needsCatalogMigration || $needsColumnPresets) ? [
+            'additive_preparation' => ($needsCatalogMigration || $needsColumnPresets || $needsCatalogGuards) ? [
                 'catalog' => $needsCatalogMigration, 'column_presets' => $needsColumnPresets,
-                'names' => [...($needsCatalogMigration ? [basename(preorderCatalogMigrationPath(), '.php')] : []), ...($needsColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : [])],
+                'catalog_guards' => $needsCatalogGuards,
+                'names' => [...($needsCatalogMigration ? [basename(preorderCatalogMigrationPath(), '.php')] : []), ...($needsColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : []), ...($needsCatalogGuards ? [basename(preorderCatalogGuardsMigrationPath(), '.php')] : [])],
                 'tables' => $newTables, 'permissions' => $db->query('SELECT id FROM permissions ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'migrations' => $db->query('SELECT id FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'migration_fingerprint' => syncFingerprint($db, 'migrations'),
@@ -231,7 +242,8 @@ try {
     $before = json_decode(file_get_contents($audit.'/before.json'), true, flags: JSON_THROW_ON_ERROR);
     $auditPreparation = $before['audit_preparation'] ?? null;
     $additivePreparation = $before['additive_preparation'] ?? null;
-    syncGuard($additivePreparation === null || ((! $additivePreparation['catalog'] || $prepareCatalog) && (! $additivePreparation['column_presets'] || $prepareColumnPresets)), 'Resume requires the reviewed catalogue/column preset options');
+    syncGuard($additivePreparation === null || ((! $additivePreparation['catalog'] || $prepareCatalog) && (! $additivePreparation['column_presets'] || $prepareColumnPresets)
+        && (! ($additivePreparation['catalog_guards'] ?? false) || $prepareCatalogGuards)), 'Resume requires the reviewed schema preparation options');
     syncGuard($auditPreparation === null || $prepareOrderStatusAudit, 'Resume requires the explicit audit migration option');
     syncGuard($before['target'] === $expected && ($head === $expected || $head === $before['head']), 'Backup and installed commit mismatch');
     syncGuard(hash_file('sha256', $root.'/.env') === $before['env_sha256'] && hash_file('sha256', $root.'/public/.htaccess') === $before['htaccess_sha256'], 'Runtime configuration changed');
@@ -243,7 +255,7 @@ try {
         $suffix = '-'.bin2hex(random_bytes(3));
         syncRun([$php, 'artisan', 'optimize:clear', '--no-interaction'], 'optimize-clear'.$suffix, $root, $audit);
         $files = array_map(fn ($f) => basename($f, '.php'), glob($root.'/database/migrations/*.php'));
-        syncGuard(array_diff($files, $applied, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets)) === [], 'Unapproved pending migration');
+        syncGuard(array_diff($files, $applied, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards)) === [], 'Unapproved pending migration');
         if ($prepareOrderStatusAudit) {
             preorderAuditMigrationValidate(file_get_contents($root.'/'.preorderAuditMigrationPath()));
         }
@@ -252,6 +264,9 @@ try {
         }
         if ($prepareColumnPresets) {
             preorderColumnPresetsMigrationValidate(file_get_contents($root.'/'.preorderColumnPresetsMigrationPath()));
+        }
+        if ($prepareCatalogGuards) {
+            preorderCatalogGuardsMigrationValidate(file_get_contents($root.'/'.preorderCatalogGuardsMigrationPath()));
         }
         syncRun([$php, 'artisan', 'migrate', '--force', '--no-interaction'], 'migrate'.$suffix, $root, $audit);
         syncRun([$php, 'artisan', 'filament:optimize-clear', '--no-interaction'], 'filament-clear'.$suffix, $root, $audit);
@@ -374,7 +389,11 @@ try {
         syncGuard($expectedTables === $actualTables && (int) $db->query('SELECT COUNT(*) FROM order_status_logs')->fetchColumn() === 0, 'Unexpected audit schema/data changes');
     }
     $nowApplied = $db->query('SELECT migration FROM migrations ORDER BY migration')->fetchAll(PDO::FETCH_COLUMN);
-    syncGuard(array_diff($before['migrations'], $nowApplied) === [] && array_diff($nowApplied, $before['migrations'], productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets)) === [], 'Unexpected migration history changes');
+    syncGuard(array_diff($before['migrations'], $nowApplied) === [] && array_diff($nowApplied, $before['migrations'], productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards)) === [], 'Unexpected migration history changes');
+    if ($prepareCatalogGuards) {
+        preorderCatalogGuardsVerify($db);
+        preorderCatalogGuardsProbe($db);
+    }
     $files = array_map(fn ($f) => basename($f, '.php'), glob($root.'/database/migrations/*.php'));
     syncGuard(array_diff($files, $nowApplied) === [], 'Pending production migrations remain');
     if (! in_array(productionReleaseMigrations()[0], $before['migrations'], true)) {

@@ -6,6 +6,7 @@ param(
     [switch] $PrepareOrderStatusAudit,
     [switch] $PrepareCatalogProcessing,
     [switch] $PrepareAdminColumnPresets,
+    [switch] $PrepareCatalogDeletionGuards,
     [string] $RunId
 )
 
@@ -30,6 +31,7 @@ function Assert-ReleasePaths {
         if ($PrepareOrderStatusAudit -and $path -ceq 'database/migrations/2026_11_26_090000_create_order_status_logs_table.php') { continue }
         if ($PrepareCatalogProcessing -and $path -ceq 'database/migrations/2026_11_30_100000_create_catalog_processing_tables.php') { continue }
         if ($PrepareAdminColumnPresets -and $path -ceq 'database/migrations/2026_12_03_100000_create_admin_column_presets_table.php') { continue }
+        if ($PrepareCatalogDeletionGuards -and $path -ceq 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php') { continue }
         if ($path -match '^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)') {
             throw "Separate schema/build/dependency/configuration preparation required: $path. No maintenance has started."
         }
@@ -48,6 +50,7 @@ function Invoke-ReleaseRemote {
         Replace('__PREPARE_ORDER_STATUS_AUDIT__', $(if ($PrepareOrderStatusAudit) { '1' } else { '0' })).
         Replace('__PREPARE_CATALOG_PROCESSING__', $(if ($PrepareCatalogProcessing) { '1' } else { '0' })).
         Replace('__PREPARE_ADMIN_COLUMN_PRESETS__', $(if ($PrepareAdminColumnPresets) { '1' } else { '0' })).
+        Replace('__PREPARE_CATALOG_DELETION_GUARDS__', $(if ($PrepareCatalogDeletionGuards) { '1' } else { '0' })).
         Replace('__CATALOG_RUNTIME_LIBRARY__', $catalogLibrary)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
     $evaluation = "eval(substr(base64_decode('$encoded'), 5));"
@@ -113,7 +116,7 @@ try {
     if (-not $releaseHasLock) { throw 'Another NAS/staging deployment command is running' }
     if ($Publish -and $Mode -ne 'Deploy') { throw '-Publish is only valid with -Mode Deploy' }
     if ($Mode -eq 'PrepareCatalog' -and -not $PrepareCatalogProcessing) { throw 'PrepareCatalog requires -PrepareCatalogProcessing' }
-    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
+    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets, $PrepareCatalogDeletionGuards).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
     if ($Mode -eq 'Resume' -and -not $RunId) { throw 'Resume requires the RunId printed by the interrupted deployment' }
     if (-not $RunId) { $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 12) }
     if ($RunId -notmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$') { throw 'Invalid RunId' }
@@ -145,6 +148,13 @@ try {
         try { $migrationHash = [BitConverter]::ToString($migrationHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($migrationText))).Replace('-', '').ToLowerInvariant() }
         finally { $migrationHasher.Dispose() }
         if ($migrationHash -ne '30cb211d924224c1caaad543e60aba056280f2810588abd1d5c6a01a786fdbea') { throw 'The reviewed column preset migration changed; no maintenance has started.' }
+    }
+    if ($PrepareCatalogDeletionGuards) {
+        $migrationText = [IO.File]::ReadAllText((Join-Path $releaseRoot 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php')).Replace("`r`n", "`n")
+        $migrationHasher = [Security.Cryptography.SHA256]::Create()
+        try { $migrationHash = [BitConverter]::ToString($migrationHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($migrationText))).Replace('-', '').ToLowerInvariant() }
+        finally { $migrationHasher.Dispose() }
+        if ($migrationHash -ne 'df4e8c409240e55d05ea4f2e79bbaf1a3a3d7a29bc7e67b3e1bf272f1cd4f87b') { throw 'The reviewed catalog deletion migration changed; no maintenance has started.' }
     }
     Write-Host "Preorder $Mode | $Target | $($releaseCommit.Substring(0, 7)) | RunId: $RunId"
     $states = @{}

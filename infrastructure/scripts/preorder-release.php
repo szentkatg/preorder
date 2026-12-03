@@ -221,9 +221,95 @@ function preorderColumnPresetsAddedRows(string $table, array $rows, array $exist
     }
 }
 
-function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false): void
+function preorderCatalogGuardsMigrationPath(): string
 {
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets <= 1, 'Only one schema preparation is supported');
+    return 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php';
+}
+
+function preorderCatalogGuardsMigrationValidate(string $contents): void
+{
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $contents)) === 'df4e8c409240e55d05ea4f2e79bbaf1a3a3d7a29bc7e67b3e1bf272f1cd4f87b', 'Reviewed catalog deletion migration content changed');
+}
+
+function preorderCatalogGuardsAddedRows(string $table, array $rows, array $existingIds, int $batch): void
+{
+    syncGuard(in_array($table, ['permissions', 'migrations'], true), 'Unsupported catalog guard migration table');
+    $existingIds = array_map('strval', $existingIds);
+    $added = array_values(array_filter($rows, static fn ($row) => ! in_array((string) $row['id'], $existingIds, true)));
+    syncGuard($table === 'permissions' ? $added === [] : count($added) === 1
+        && $added[0]['migration'] === basename(preorderCatalogGuardsMigrationPath(), '.php')
+        && (int) $added[0]['batch'] === $batch, 'Unexpected catalog guard migration/permission addition');
+}
+
+function preorderCatalogGuardsVerify(PDO $db): void
+{
+    $rule = $db->query("SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()
+        AND TABLE_NAME='order_items' AND CONSTRAINT_NAME='order_items_sku_id_foreign' AND REFERENCED_TABLE_NAME='skus'")->fetchColumn();
+    syncGuard($rule === 'RESTRICT', 'Order item SKU foreign key must restrict deletion');
+    foreach (['products', 'colors', 'skus'] as $table) {
+        $name = 'catalog_'.$table.'_delete_guard';
+        $trigger = $db->query("SELECT EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='{$name}'")->fetch(PDO::FETCH_ASSOC);
+        syncGuard($trigger && $trigger['EVENT_OBJECT_TABLE'] === $table && $trigger['ACTION_TIMING'] === 'BEFORE'
+            && $trigger['EVENT_MANIPULATION'] === 'DELETE' && str_contains($trigger['ACTION_STATEMENT'], 'CATALOG_DELETE_BLOCKED')
+            && str_contains($trigger['ACTION_STATEMENT'], 'visible_to_partners') && str_contains($trigger['ACTION_STATEMENT'], 'order_items')
+            && str_contains($trigger['ACTION_STATEMENT'], 'item_assortments'), 'Catalog deletion trigger missing or incomplete: '.$table);
+    }
+}
+
+function preorderCatalogGuardsPreflight(PDO $db): void
+{
+    $grants = $db->query('SHOW GRANTS FOR CURRENT_USER')->fetchAll(PDO::FETCH_COLUMN);
+    $allowed = [];
+    $database = (string) $db->query('SELECT DATABASE()')->fetchColumn();
+    foreach ($grants as $grant) {
+        if (preg_match('/^GRANT (.+) ON (.+) TO /i', $grant, $matches)) {
+            $scope = str_replace(['`', '\\_', '\\%'], ['', '_', '%'], $matches[2]);
+            if ($scope === '*.*' || $scope === $database.'.*') {
+                $allowed = [...$allowed, ...explode(', ', strtoupper($matches[1]))];
+            }
+        }
+    }
+    syncGuard(in_array('ALL PRIVILEGES', $allowed, true) || array_diff(['ALTER', 'REFERENCES', 'TRIGGER'], $allowed) === [], 'Database account needs ALTER, REFERENCES and TRIGGER privileges');
+    syncGuard((int) $db->query('SELECT COUNT(*) FROM order_items oi LEFT JOIN skus s ON s.id=oi.sku_id WHERE s.id IS NULL')->fetchColumn() === 0, 'Orphan order items require manual review before schema preparation');
+}
+
+function preorderCatalogGuardsProbe(PDO $db): void
+{
+    syncGuard(! $db->inTransaction(), 'Deletion probe requires its own rollback transaction');
+    syncGuard((int) $db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+        AND TABLE_TYPE='BASE TABLE' AND ENGINE<>'InnoDB'")->fetchColumn() === 0, 'Deletion probe requires transactional tables');
+    foreach (['products', 'colors', 'skus'] as $table) {
+        $visibleQuery = $table === 'products' ? 'SELECT id FROM products WHERE visible_to_partners=1 LIMIT 1'
+            : "SELECT e.id FROM {$table} e JOIN products p ON p.id=e.product_id WHERE p.visible_to_partners=1 LIMIT 1";
+        $orderId = match ($table) {
+            'products' => 's.product_id', 'colors' => 's.color_id', 'skus' => 's.id',
+        };
+        $orderedQuery = "SELECT {$orderId} FROM skus s JOIN order_items oi ON oi.sku_id=s.id LIMIT 1";
+        foreach ([$visibleQuery, $orderedQuery] as $query) {
+            $id = $db->query($query)->fetchColumn();
+            if ($id === false) {
+                continue;
+            }
+            $blocked = false;
+            $db->beginTransaction();
+            try {
+                $statement = $db->prepare("DELETE FROM {$table} WHERE id=?");
+                $statement->execute([$id]);
+            } catch (PDOException $error) {
+                $blocked = ($error->errorInfo[0] ?? null) === '45000' && str_contains($error->getMessage(), 'CATALOG_DELETE_BLOCKED');
+                syncGuard($blocked, 'Unexpected deletion probe failure');
+            } finally {
+                $db->rollBack();
+            }
+            syncGuard($blocked, 'Database deletion guard did not reject a protected record: '.$table);
+        }
+    }
+}
+
+function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false): void
+{
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards <= 1, 'Only one schema preparation is supported');
     foreach ($paths as $path) {
         syncGuard(is_string($path) && $path !== '' && ! str_contains($path, "\n"), 'Invalid changed path');
         if ($prepareOrderStatusAudit && $path === preorderAuditMigrationPath()) {
@@ -233,6 +319,9 @@ function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit =
             continue;
         }
         if ($prepareColumnPresets && $path === preorderColumnPresetsMigrationPath()) {
+            continue;
+        }
+        if ($prepareCatalogGuards && $path === preorderCatalogGuardsMigrationPath()) {
             continue;
         }
         syncGuard(! preg_match('~^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)~', $path),
@@ -258,7 +347,8 @@ try {
     $prepareOrderStatusAudit = '__PREPARE_ORDER_STATUS_AUDIT__' === '1';
     $prepareCatalog = '__PREPARE_CATALOG_PROCESSING__' === '1';
     $prepareColumnPresets = '__PREPARE_ADMIN_COLUMN_PRESETS__' === '1';
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets <= 1, 'Only one schema preparation is supported');
+    $prepareCatalogGuards = '__PREPARE_CATALOG_DELETION_GUARDS__' === '1';
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards <= 1, 'Only one schema preparation is supported');
     $spec = preorderReleaseTarget($target);
     $nas = $target === 'Nas';
     $root = $spec['root'];
@@ -301,6 +391,9 @@ try {
     syncGuard($nas ? $dirty === [] : array_diff($dirty, ['M public/.htaccess', 'M public/error_log']) === [], 'Tracked remote modifications must be reviewed');
     $files = array_map(static fn ($path) => basename($path, '.php'), glob($root.'/database/migrations/*.php'));
     $applied = $db->query('SELECT migration FROM migrations')->fetchAll(PDO::FETCH_COLUMN);
+    if ($prepareCatalogGuards && ! in_array(basename(preorderCatalogGuardsMigrationPath(), '.php'), $applied, true)) {
+        preorderCatalogGuardsPreflight($db);
+    }
     $pending = array_values(array_diff($files, $applied));
     $php = $nas ? PHP_BINARY : '/opt/alt/php83/usr/bin/php';
     $auditRoot = $nas ? $root.'/storage/app/private/release-audit' : '/home/szeganet/preorder-staging-releases/.release-audit';
@@ -409,7 +502,7 @@ try {
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
-        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets);
+        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards);
         $prepareAudit = $prepareOrderStatusAudit && in_array(preorderAuditMigrationPath(), $changes, true);
         $migrationPreparation = null;
         if ($prepareAudit) {
@@ -441,6 +534,12 @@ try {
             syncGuard(! in_array('admin_column_presets', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true), 'Column preset table already exists; review baseline');
             syncGuard(! in_array(basename(preorderColumnPresetsMigrationPath(), '.php'), $applied, true), 'Column preset migration already recorded; review baseline');
             $migrationPreparation = ['kind' => 'column-presets'];
+        }
+        if ($prepareCatalogGuards && in_array(preorderCatalogGuardsMigrationPath(), $changes, true)) {
+            syncGuard($migrationPreparation === null, 'Only one schema preparation is supported');
+            preorderCatalogGuardsMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderCatalogGuardsMigrationPath()], $root)."\n");
+            syncGuard(! in_array(basename(preorderCatalogGuardsMigrationPath(), '.php'), $applied, true), 'Catalog guard migration already recorded; review baseline');
+            $migrationPreparation = ['kind' => 'catalog-guards'];
         }
         if (! is_dir($auditRoot)) {
             syncGuard(mkdir($auditRoot, 0700, true), 'Cannot create private audit root');
@@ -491,14 +590,15 @@ try {
     $migrationPreparation = $before['migration_preparation'] ?? null;
     $catalogMigration = ($migrationPreparation['kind'] ?? null) === 'catalog';
     $columnPresetsMigration = ($migrationPreparation['kind'] ?? null) === 'column-presets';
-    $preparedMigrationPath = $catalogMigration ? preorderCatalogMigrationPath() : ($columnPresetsMigration ? preorderColumnPresetsMigrationPath() : preorderAuditMigrationPath());
-    $validatePreparedMigration = $catalogMigration ? 'preorderCatalogMigrationValidate' : ($columnPresetsMigration ? 'preorderColumnPresetsMigrationValidate' : 'preorderAuditMigrationValidate');
-    $validatePreparedRows = $catalogMigration ? 'preorderCatalogAddedRows' : ($columnPresetsMigration ? 'preorderColumnPresetsAddedRows' : 'preorderAuditAddedRows');
-    syncGuard($migrationPreparation === null || ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit)), 'This release requires its explicit schema preparation option');
+    $catalogGuardsMigration = ($migrationPreparation['kind'] ?? null) === 'catalog-guards';
+    $preparedMigrationPath = $catalogGuardsMigration ? preorderCatalogGuardsMigrationPath() : ($catalogMigration ? preorderCatalogMigrationPath() : ($columnPresetsMigration ? preorderColumnPresetsMigrationPath() : preorderAuditMigrationPath()));
+    $validatePreparedMigration = $catalogGuardsMigration ? 'preorderCatalogGuardsMigrationValidate' : ($catalogMigration ? 'preorderCatalogMigrationValidate' : ($columnPresetsMigration ? 'preorderColumnPresetsMigrationValidate' : 'preorderAuditMigrationValidate'));
+    $validatePreparedRows = $catalogGuardsMigration ? 'preorderCatalogGuardsAddedRows' : ($catalogMigration ? 'preorderCatalogAddedRows' : ($columnPresetsMigration ? 'preorderColumnPresetsAddedRows' : 'preorderAuditAddedRows'));
+    syncGuard($migrationPreparation === null || ($catalogGuardsMigration ? $prepareCatalogGuards : ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit))), 'This release requires its explicit schema preparation option');
     if ($mode === 'deploy') {
         syncGuard($head === $baseline && $app->isDownForMaintenance(), 'Server changed after backup');
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Fetched target changed');
-        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets);
+        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards);
         if ($migrationPreparation !== null) {
             $validatePreparedMigration(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n");
         }
@@ -540,7 +640,7 @@ try {
             $rows = $db->query('SELECT * FROM `'.$table.'` ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
             $validatePreparedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
         }
-        $addedTables = $catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs']);
+        $addedTables = $catalogGuardsMigration ? [] : ($catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs']));
         $expectedTables = [...$before['tables'], ...$addedTables];
         $actualTables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
         sort($expectedTables);
@@ -549,6 +649,10 @@ try {
         foreach ($addedTables as $table) {
             syncGuard((int) $db->query('SELECT COUNT(*) FROM `'.$table.'`')->fetchColumn() === 0, 'Unexpected initial migration data');
         }
+    }
+    if ($prepareCatalogGuards) {
+        preorderCatalogGuardsVerify($db);
+        preorderCatalogGuardsProbe($db);
     }
     foreach ($before['view_definitions'] as $view => $definition) {
         $quoted = chr(96).str_replace(chr(96), chr(96).chr(96), $view).chr(96);

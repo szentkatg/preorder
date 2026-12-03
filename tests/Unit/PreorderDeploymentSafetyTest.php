@@ -184,4 +184,33 @@ class PreorderDeploymentSafetyTest extends TestCase
         $this->expectException(DomainException::class);
         preorderColumnPresetsAddedRows('migrations', [['id' => 1, 'migration' => 'unreviewed', 'batch' => 42]], [], 42);
     }
+
+    public function test_catalog_deletion_guards_require_explicit_pinned_preparation(): void
+    {
+        $path = preorderCatalogGuardsMigrationPath();
+        preorderCatalogGuardsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.$path));
+        preorderReleaseCheckPaths([$path], false, false, false, true);
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([$path]);
+    }
+
+    public function test_catalog_deletion_guards_reject_modified_migration(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderCatalogGuardsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderCatalogGuardsMigrationPath())."\n");
+    }
+
+    public function test_catalog_deletion_guards_cannot_add_permissions_or_other_migrations(): void
+    {
+        preorderCatalogGuardsAddedRows('permissions', [['id' => 1]], [1], 42);
+        preorderCatalogGuardsAddedRows('migrations', [['id' => 2, 'migration' => basename(preorderCatalogGuardsMigrationPath(), '.php'), 'batch' => 42]], [], 42);
+        $this->expectException(DomainException::class);
+        preorderCatalogGuardsAddedRows('permissions', [['id' => 2]], [], 42);
+    }
+
+    public function test_catalog_deletion_guard_preparation_is_isolated(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([], false, true, false, true);
+    }
 }

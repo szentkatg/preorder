@@ -2,12 +2,12 @@
 
 namespace App\Filament\Resources\Products\RelationManagers;
 
+use App\Filament\Actions\CatalogDeleteAction as DeleteAction;
+use App\Filament\Actions\CatalogDeleteBulkAction as DeleteBulkAction;
 use App\Filament\Support\AdminResourceTable;
 use App\Models\Color;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\CreateAction;
-use Filament\Actions\DeleteAction;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;

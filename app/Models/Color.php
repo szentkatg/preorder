@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\GuardsCatalogDeletion;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Color extends Model
 {
+    use GuardsCatalogDeletion;
+
     protected $fillable = [
         'product_id',
         'code',

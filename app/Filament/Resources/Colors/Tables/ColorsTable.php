@@ -2,8 +2,8 @@
 
 namespace App\Filament\Resources\Colors\Tables;
 
+use App\Filament\Actions\CatalogDeleteBulkAction as DeleteBulkAction;
 use Filament\Actions\BulkActionGroup;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;

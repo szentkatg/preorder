@@ -2,8 +2,8 @@
 
 namespace App\Filament\Resources\Colors\Pages;
 
+use App\Filament\Actions\CatalogDeleteAction as DeleteAction;
 use App\Filament\Resources\Colors\ColorResource;
-use Filament\Actions\DeleteAction;
 use Filament\Resources\Pages\EditRecord;
 
 class EditColor extends EditRecord

@@ -108,6 +108,20 @@ class ProductionDeploymentSafetyTest extends TestCase
         productionReleaseAdditiveRows('permissions', [['id' => 1, 'name' => 'Unexpected']], [], ['catalog' => false]);
     }
 
+    public function test_catalog_delete_migration_is_only_allowed_with_explicit_option(): void
+    {
+        self::assertCount(4, productionReleaseMigrations(false, false, false, true));
+        productionReleasePaths([preorderCatalogGuardsMigrationPath()], false, false, false, true);
+        $this->expectException(DomainException::class);
+        productionReleasePaths([preorderCatalogGuardsMigrationPath()]);
+    }
+
+    public function test_catalog_delete_migration_cannot_be_combined_with_other_schema_preparation(): void
+    {
+        $this->expectException(DomainException::class);
+        productionReleasePaths([], false, false, true, true);
+    }
+
     public function test_production_worker_is_separate_and_only_points_to_production(): void
     {
         $root = '/home/szeganet/preorder-production-git';

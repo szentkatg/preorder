@@ -2,9 +2,9 @@
 
 namespace App\Filament\Resources\Skus\Tables;
 
+use App\Filament\Actions\CatalogDeleteBulkAction as DeleteBulkAction;
 use App\Models\Season;
 use Filament\Actions\BulkActionGroup;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
@@ -89,16 +89,13 @@ class SkusTable
                     )
                     ->searchable()
                     ->query(
-                        fn (Builder $query, array $data): Builder =>
-                            $query->when(
-                                $data['value'] ?? null,
-                                fn (Builder $query, $seasonId): Builder =>
-                                    $query->whereHas(
-                                        'product',
-                                        fn (Builder $productQuery): Builder =>
-                                            $productQuery->where('season_id', $seasonId)
-                                    )
+                        fn (Builder $query, array $data): Builder => $query->when(
+                            $data['value'] ?? null,
+                            fn (Builder $query, $seasonId): Builder => $query->whereHas(
+                                'product',
+                                fn (Builder $productQuery): Builder => $productQuery->where('season_id', $seasonId)
                             )
+                        )
                     ),
 
                 SelectFilter::make('product')

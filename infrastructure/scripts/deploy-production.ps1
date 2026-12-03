@@ -5,6 +5,7 @@ param(
     [switch] $PrepareOrderStatusAudit,
     [switch] $PrepareCatalogProcessing,
     [switch] $PrepareAdminColumnPresets,
+    [switch] $PrepareCatalogDeletionGuards,
     [string] $RunId
 )
 
@@ -18,6 +19,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Target must be a reviewed local commit' }
 if ($Mode -eq 'Resume' -and -not $RunId) { throw 'Resume requires the original RunId' }
 if ($Mode -eq 'PrepareCatalog' -and -not $PrepareCatalogProcessing) { throw 'PrepareCatalog requires the catalogue preparation option' }
 if ($PrepareOrderStatusAudit -and ($PrepareCatalogProcessing -or $PrepareAdminColumnPresets)) { throw 'Prepare order status audit separately' }
+if ($PrepareCatalogDeletionGuards -and ($PrepareOrderStatusAudit -or $PrepareCatalogProcessing -or $PrepareAdminColumnPresets)) { throw 'Prepare catalog deletion guards separately' }
 if (-not $RunId) { $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,12) }
 if ($RunId -notmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$') { throw 'Invalid RunId' }
 $common = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $PSScriptRoot 'preorder-release.php')
@@ -36,7 +38,8 @@ function Invoke-ProductionPhase {
     $body = $template.Substring(5).Replace('__MODE__', $Phase).Replace('__COMMIT__', $Commit).Replace('__RUN_ID__', $RunId).
         Replace('__PREPARE_ORDER_STATUS_AUDIT__', $(if ($PrepareOrderStatusAudit) { '1' } else { '0' })).
         Replace('__PREPARE_CATALOG_PROCESSING__', $(if ($PrepareCatalogProcessing) { '1' } else { '0' })).
-        Replace('__PREPARE_ADMIN_COLUMN_PRESETS__', $(if ($PrepareAdminColumnPresets) { '1' } else { '0' }))
+        Replace('__PREPARE_ADMIN_COLUMN_PRESETS__', $(if ($PrepareAdminColumnPresets) { '1' } else { '0' })).
+        Replace('__PREPARE_CATALOG_DELETION_GUARDS__', $(if ($PrepareCatalogDeletionGuards) { '1' } else { '0' }))
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($library + $body))
     $command = '/opt/alt/php83/usr/bin/php -d memory_limit=768M -r "eval(substr(base64_decode(''' + $encoded + '''),5));"' + [char]10
     $start = New-Object System.Diagnostics.ProcessStartInfo

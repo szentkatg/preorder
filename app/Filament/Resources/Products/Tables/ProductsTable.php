@@ -2,11 +2,11 @@
 
 namespace App\Filament\Resources\Products\Tables;
 
+use App\Filament\Actions\CatalogDeleteBulkAction as DeleteBulkAction;
 use App\Filament\Support\Actions\BulkUpdateProductsAction;
 use App\Services\ProductSkuSyncService;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Notifications\Notification;
