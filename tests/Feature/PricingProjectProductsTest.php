@@ -29,6 +29,7 @@ use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
@@ -177,6 +178,53 @@ class PricingProjectProductsTest extends TestCase
         $different->model_code = 'NEXT';
         $different->save();
         $this->assertSame([$this->other->id], app(PricingProjectProductService::class)->candidates($second)->pluck('id')->all());
+    }
+
+    public function test_both_product_tables_keep_all_five_compact_multiselect_filters_and_project_boundaries(): void
+    {
+        $this->product->update(['exclusivity' => 'Normál AH']);
+        $this->other->update(['exclusivity' => 'Normál TC']);
+        $outside = $this->product->replicate();
+        $outside->fill(['model_code' => 'OUTSIDE', 'season_id' => Season::create([
+            'code' => 'W28', 'name' => 'Következő tél', 'active' => true,
+        ])->id])->save();
+
+        foreach (['picker', 'members'] as $type) {
+            if ($type === 'members') {
+                $this->add([$this->product->id, $this->other->id]);
+            }
+            $page = $type === 'picker'
+                ? Livewire::test(SelectPricingProjectProducts::class, ['record' => $this->project->id])
+                : Livewire::test(ProductsRelationManager::class, ['ownerRecord' => $this->project, 'pageClass' => EditPricingProject::class]);
+
+            foreach (['season_id', 'item_main_group_id', 'brand_id', 'order_sheet_type_id', 'exclusivity'] as $name) {
+                $this->assertTrue($page->instance()->getTable()->getFilter($name)->isMultiple(), $type.': '.$name);
+                $field = $page->instance()->getTableFiltersForm()->getComponentByStatePath($name.'.values');
+                $this->assertTrue($field->hasInlineLabel(), $type.': '.$name);
+            }
+            $seasons = $page->instance()->getTableFiltersForm()->getComponentByStatePath('season_id.values');
+            $this->assertSame('W27 - Tél', $seasons->getOptions()[$this->project->season_id]);
+            $exclusivity = $page->instance()->getTableFiltersForm()->getComponentByStatePath('exclusivity.values');
+            $this->assertSame(['Normál AH' => 'Normál AH', 'Normál TC' => 'Normál TC'], $exclusivity->getOptions());
+
+            $page->filterTable('season_id', [$outside->season_id])->assertCountTableRecords(0)
+                ->filterTable('season_id', [$this->project->season_id, $outside->season_id])
+                ->assertCanSeeTableRecords([$this->product, $this->other])->assertCanNotSeeTableRecords([$outside])
+                ->filterTable('exclusivity', ['Normál AH'])->assertCanSeeTableRecords([$this->product])
+                ->assertCanNotSeeTableRecords([$this->other])
+                ->filterTable('exclusivity', ['Normál AH', 'Normál TC'])->assertCountTableRecords(2)
+                ->filterTable('brand_id', [$this->product->brand_id])->assertCountTableRecords(1)
+                ->resetTableFilters()->filterTable('order_sheet_type_id', [$this->other->order_sheet_type_id])
+                ->assertCanSeeTableRecords([$this->other])->assertCanNotSeeTableRecords([$this->product, $outside])
+                ->resetTableFilters();
+            $this->assertStringContainsString('pricing-project-product-filters', $page->html());
+
+            if (getenv('PRICING_PRODUCT_FILTER_QA') === '1') {
+                File::ensureDirectoryExists(base_path('.tmp/product-filters-qa'));
+                File::put(base_path('.tmp/product-filters-qa/'.$type.'.html'),
+                    $this->get(PricingProjectResource::getUrl('products', ['record' => $this->project]))->getContent());
+            }
+        }
     }
 
     public function test_stale_mixed_selection_is_atomic_and_duplicate_assignment_is_rejected(): void

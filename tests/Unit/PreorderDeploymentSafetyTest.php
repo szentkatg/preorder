@@ -143,4 +143,45 @@ class PreorderDeploymentSafetyTest extends TestCase
         $this->expectException(DomainException::class);
         catalogRuntimePaths('/home/szeganet/preorder-production-git');
     }
+
+    public function test_column_preset_preparation_is_explicit_and_content_pinned(): void
+    {
+        $path = preorderColumnPresetsMigrationPath();
+        preorderColumnPresetsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.$path));
+        preorderReleaseCheckPaths([$path], false, false, true);
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([$path]);
+    }
+
+    public function test_column_preset_preparation_rejects_modified_migration(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderColumnPresetsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderColumnPresetsMigrationPath())."\n");
+    }
+
+    public function test_column_preset_option_cannot_allow_another_migration(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([preorderAuditMigrationPath()], false, false, true);
+    }
+
+    public function test_schema_preparation_flags_cannot_be_combined(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([], false, true, true);
+    }
+
+    public function test_column_presets_allow_exactly_one_migration_and_no_new_permissions(): void
+    {
+        preorderColumnPresetsAddedRows('permissions', [['id' => 1]], ['1'], 42);
+        preorderColumnPresetsAddedRows('migrations', [['id' => 1, 'migration' => basename(preorderColumnPresetsMigrationPath(), '.php'), 'batch' => 42]], [], 42);
+        $this->expectException(DomainException::class);
+        preorderColumnPresetsAddedRows('permissions', [['id' => 1, 'name' => 'Unexpected']], [], 42);
+    }
+
+    public function test_column_presets_reject_unexpected_migration_name_or_batch(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderColumnPresetsAddedRows('migrations', [['id' => 1, 'migration' => 'unreviewed', 'batch' => 42]], [], 42);
+    }
 }

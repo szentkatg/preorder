@@ -93,6 +93,22 @@ szintetikus PDF-kiolvasással és JPEG-rendereléssel is ellenőriz. Nem hoz lé
 üzleti katalógust/terméket vagy publikált oldalképet. Ugyanazon release Resume
 esetén a `-PrepareCatalogProcessing` kapcsoló ismét szükséges.
 
+### Névvel mentett oszlopnézetek első telepítése
+
+A külön ellenőrzött `2026_12_03_100000_create_admin_column_presets_table.php`
+migráció csak az üres `admin_column_presets` táblát hozza létre. A kapcsoló
+kizárólag ezt a SHA256-tal rögzített fájlt engedi át, nem általános migrációengedély.
+Másik migráció-előkészítési kapcsolóval nem kombinálható.
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode Deploy -Publish -PrepareAdminColumnPresets
+```
+
+Maintenance és ellenőrzött teljes mentés után csak ezt az egy migrációt futtatja.
+A meglévő táblák adatai változatlanok kell maradjanak; csak egy új migrációs sor
+és az üres oszlopnézet-tábla jelenhet meg, új jogosultság vagy hozzárendelés nem.
+Az utóellenőrzés és a Resume ugyanezt a konkrét kapcsolót igényli.
+
 ### Ellenőrzött rendelési napló migrációja
 
 A 2026.11.26-i kiadás külön előkészített kivétel, nem általános migrációengedély:

@@ -1,3 +1,22 @@
+.pricing-project-product-filters > .fi-sc {
+    row-gap: 0.375rem;
+}
+
+.pricing-project-product-filters .fi-fo-field-has-inline-label {
+    grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 1fr));
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+}
+
+.pricing-project-product-filters .fi-fo-field-label-col,
+.pricing-project-product-filters .fi-fo-field-content-col {
+    min-width: 0;
+}
+
+.pricing-project-product-filters .fi-fo-field-content-col {
+    grid-column: span 2 / span 2;
+}
+
 @media (min-width: 768px) {
     .fi-ta-content-ctn:has(.fi-ta-table > thead) {
         max-height: max(20rem, calc(100vh - 10rem));

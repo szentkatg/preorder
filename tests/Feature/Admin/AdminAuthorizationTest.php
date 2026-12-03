@@ -3,9 +3,11 @@
 namespace Tests\Feature\Admin;
 
 use App\Exports\AdminTableExport;
-use App\Filament\Pages\StockOrderProportioning;
+use App\Filament\Pages\PricingForeignRetailCalculations;
+use App\Filament\Pages\PricingForeignRetailPriceDistribution;
 use App\Filament\Pages\PricingHufRetailCalculations;
 use App\Filament\Pages\PricingHufRetailPriceDistribution;
+use App\Filament\Pages\StockOrderProportioning;
 use App\Filament\Resources\AdminUsers\AdminUserResource;
 use App\Filament\Resources\AdminUsers\Pages\CreateAdminUser;
 use App\Filament\Resources\AdminUsers\Pages\EditAdminUser;
@@ -33,8 +35,8 @@ use Filament\Resources\Pages\ViewRecord;
 use Filament\Support\Enums\Width;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use Maatwebsite\Excel\Excel as ExcelWriter;
 use Maatwebsite\Excel\Facades\Excel;
@@ -606,10 +608,16 @@ class AdminAuthorizationTest extends TestCase
         }
 
         foreach ($pages->keys() as $pageClass) {
-            // This read-only report deliberately shares HUF-retail access.
+            // These read-only reports deliberately share their respective retail-page access.
             // Its allowed/forbidden behavior is covered by HufRetailPriceDistributionTest.
             if ($pageClass === PricingHufRetailPriceDistribution::class) {
                 $this->assertSame(PricingHufRetailCalculations::canAccess(), $pageClass::canAccess());
+
+                continue;
+            }
+            if ($pageClass === PricingForeignRetailPriceDistribution::class) {
+                $this->assertSame(PricingForeignRetailCalculations::canAccess(), $pageClass::canAccess());
+
                 continue;
             }
             $this->assertContains(

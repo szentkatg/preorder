@@ -13,6 +13,35 @@ trait HasPricingColumnPreferences
      */
     public array $pricingColumnWidths = [];
 
+    /** Layout only: never copy filters, selections or business data into a preset. */
+    public function columnPresetExtras(): array
+    {
+        return ['widths' => $this->presetColumnWidths($this->pricingColumnWidths)]
+            + (property_exists($this, 'pricingDecimalPlaces') ? ['decimals' => $this->pricingDecimalPlaces] : []);
+    }
+
+    public function applyColumnPresetExtras(array $settings): void
+    {
+        abort_unless(auth()->id() && static::canAccess(), 403);
+        $this->pricingColumnWidths = $this->presetColumnWidths(is_array($settings['widths'] ?? null) ? $settings['widths'] : []);
+        $this->saveAdminPreference($this->pricingColumnWidthPreferenceKey(), $this->pricingColumnWidths);
+        if (method_exists($this, 'savePricingDecimalPlaces')) {
+            $places = is_array($settings['decimals'] ?? null) ? $settings['decimals'] : [];
+            $this->savePricingDecimalPlaces($this->sanitizePricingDecimalPlaces($places));
+        }
+        $this->dispatch('admin-column-preset-loaded', componentId: $this->getId(), widths: $this->pricingColumnWidths);
+    }
+
+    private function presetColumnWidths(array $widths): array
+    {
+        $keys = [];
+        foreach (array_keys($this->getTable()->getColumns()) as $name) {
+            $keys[(string) str($name)->camel()->kebab()] = true;
+        }
+
+        return array_intersect_key($this->sanitizePricingColumnWidths($widths), $keys);
+    }
+
     public function pricingColumnFitContent(): array
     {
         abort_unless(auth()->id() && static::canAccess(), 403);

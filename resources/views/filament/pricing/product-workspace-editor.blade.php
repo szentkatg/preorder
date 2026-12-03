@@ -24,7 +24,7 @@
                         @foreach ($page->pricingEditorSettings['purchases'] ?? [] as $purchase)
                             <tr wire:key="purchase-{{ $purchase['id'] }}">
                                 <th scope="row"><label for="pricing-purchase-{{ $purchase['id'] }}">{{ $purchase['supplier'] }} · {{ $purchase['currency'] }} · {{ $purchase['color'] ?: 'Modell' }}</label></th>
-                                <td><input id="pricing-purchase-{{ $purchase['id'] }}" type="text" inputmode="decimal" @disabled(! $purchase['editable'])
+                                <td><input id="pricing-purchase-{{ $purchase['id'] }}" type="text" inputmode="decimal" x-on:keydown.enter.prevent.stop @disabled(! $purchase['editable'])
                                     wire:model.live.debounce.600ms="pricingEditor.purchase_prices.{{ $purchase['id'] }}"></td>
                             </tr>
                         @endforeach
@@ -32,7 +32,7 @@
                         @foreach ($page->pricingEditorSettings['fields'] ?? [] as $key => $field)
                             <tr wire:key="parameter-{{ $key }}">
                                 <th scope="row"><label for="pricing-parameter-{{ $key }}">{{ $field['label'] }}</label></th>
-                                <td><input id="pricing-parameter-{{ $key }}" type="text" inputmode="decimal" @disabled(! $field['editable'])
+                                <td><input id="pricing-parameter-{{ $key }}" type="text" inputmode="decimal" x-on:keydown.enter.prevent.stop @disabled(! $field['editable'])
                                     wire:model.live.debounce.600ms="pricingEditor.parameters.{{ $key }}"></td>
                             </tr>
                         @endforeach
@@ -69,7 +69,7 @@
                                 <td>{{ isset($price['previous_season_price']) ? number_format((float) $price['previous_season_price'], 2, ',', ' ') : '—' }}</td>
                                 <td>{{ isset($page->pricingEditorSettings['original_prices'][$price['key']]) ? number_format((float) $page->pricingEditorSettings['original_prices'][$price['key']], 2, ',', ' ') : '—' }}</td>
                                 <td>{{ number_format((float) $price['calculated'], 2, ',', ' ') }}</td>
-                                <td><input aria-label="{{ $price['list'] }} {{ $price['color'] }} manuális ár" type="text" inputmode="decimal"
+                                <td><input aria-label="{{ $price['list'] }} {{ $price['color'] }} manuális ár" type="text" inputmode="decimal" x-on:keydown.enter.prevent.stop
                                     wire:model.live.debounce.600ms="pricingEditor.manual.{{ $price['key'] }}" placeholder="Kalkulált ár"></td>
                                 <td style="font-weight:700;{{ $price['manual'] !== null ? ((float) $price['final'] < (float) $price['calculated'] ? 'color:#ef4444' : 'color:#16a34a') : '' }}">
                                     {{ number_format((float) $price['final'], 2, ',', ' ') }}

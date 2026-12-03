@@ -4,7 +4,7 @@ namespace App\Filament\Resources\PricingProjects\Pages;
 
 use App\Filament\Resources\PricingProjects\PricingProjectResource;
 use App\Filament\Support\AdminResourceTable;
-use App\Models\ItemMainGroup;
+use App\Filament\Support\PricingProjectProductFilters;
 use App\Services\Pricing\PricingProjectProductService;
 use DomainException;
 use Filament\Actions\Action;
@@ -16,7 +16,6 @@ use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
-use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Support\Collection;
 
@@ -47,7 +46,7 @@ class SelectPricingProjectProducts extends Page implements HasTable
 
     public function table(Table $table): Table
     {
-        return AdminResourceTable::configureColumnManager($table)
+        return PricingProjectProductFilters::configure(AdminResourceTable::configureColumnManager($table))
             ->query(fn () => app(PricingProjectProductService::class)->candidates($this->getRecord()))
             ->columns([
                 TextColumn::make('model_code')->label('Modellkód')->searchable()->sortable(),
@@ -59,15 +58,6 @@ class SelectPricingProjectProducts extends Page implements HasTable
                     ->formatStateUsing(fn ($state, $record) => $record->orderSheetType?->translate('name') ?: $state),
                 TextColumn::make('material_composition')->label('Anyagösszetétel')->searchable()->sortable(),
                 IconColumn::make('active')->label('Aktív')->boolean(),
-            ])
-            ->filters([
-                SelectFilter::make('item_main_group_id')->label('Főcsoport (kód és név)')
-                    ->relationship('itemMainGroup', 'code')->multiple()->searchable(['code', 'name'])->preload()
-                    ->getOptionLabelFromRecordUsing(fn (ItemMainGroup $record) => $record->codeAndName()),
-                SelectFilter::make('brand_id')->label('Márka')->relationship('brand', 'code')->multiple()->searchable()->preload()
-                    ->getOptionLabelFromRecordUsing(fn ($record) => $record->translate('name') ?: $record->code),
-                SelectFilter::make('order_sheet_type_id')->label('Rendelőlap típusa')->relationship('orderSheetType', 'code')->multiple()->searchable()->preload()
-                    ->getOptionLabelFromRecordUsing(fn ($record) => $record->translate('name') ?: $record->code),
             ])
             ->defaultSort('model_code')->defaultPaginationPageOption(100)->paginationPageOptions([50, 100, 250, 500, 'all'])
             ->toolbarActions([

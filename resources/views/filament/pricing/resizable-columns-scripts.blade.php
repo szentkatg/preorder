@@ -442,6 +442,17 @@
 
         window.__pricingCostColumnResizingInit = initialisePricingColumnResizing;
 
+        document.addEventListener('admin-column-preset-loaded', (event) => {
+            const container = document.querySelector('[data-pricing-resizable-columns]');
+            if (! container || container.closest('[wire\\:id]')?.getAttribute('wire:id') !== event.detail.componentId) return;
+            serverWidths = { ...(event.detail.widths || {}) };
+            currentWidths = { ...serverWidths };
+            storageKey = container.dataset.pricingStorageKey;
+            window.localStorage.setItem(storageKey, JSON.stringify(currentWidths));
+            // Clear prior inline widths too, including columns absent from the saved layout.
+            initialisePricingColumnResizing(true);
+        });
+
         document.addEventListener('DOMContentLoaded', () => initialisePricingColumnResizing());
         document.addEventListener('livewire:navigated', () => scheduleInitialisePricingColumnResizing(50));
         document.addEventListener('apply-table-column-manager', () => {

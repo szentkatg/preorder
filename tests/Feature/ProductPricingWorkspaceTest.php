@@ -1100,6 +1100,50 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertMatchesRegularExpression('/\.product-pricing-modal\s*>\s*\.fi-modal-content\s*\{[^}]*grid-row:\s*3;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s', $css);
     }
 
+    public function test_numeric_editor_inputs_update_preview_without_implicit_enter_save(): void
+    {
+        $row = PricingCalculationRow::where('product_id', $this->product->id)->where('price_type', 'retail')->firstOrFail();
+        $page = Livewire::test(PricingHufRetailCalculations::class)
+            ->call('mountAction', 'productPricing', ['record_id' => $row->id])->assertActionMounted('productPricing');
+        $content = $page->instance()->getMountedAction()->getModalContent()->render();
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="UTF-8">'.$content);
+        $xpath = new \DOMXPath($document);
+        $inputs = $xpath->query('//input[@inputmode="decimal"]');
+        $this->assertGreaterThan(3, $inputs->length);
+        foreach ($inputs as $input) {
+            $this->assertTrue($input->hasAttribute('x-on:keydown.enter.prevent.stop'));
+            $this->assertStringStartsWith('pricingEditor.', $input->getAttribute('wire:model.live.debounce.600ms'));
+        }
+
+        if (getenv('PRICING_EDITOR_ENTER_QA') === '1') {
+            $blade = app(ExtendBlade::class);
+            $blade->startLivewireRendering($page->instance());
+            try {
+                $modal = $page->instance()->getMountedAction()->toModalHtmlable()->toHtml();
+            } finally {
+                $blade->endLivewireRendering();
+            }
+            File::ensureDirectoryExists(base_path('.tmp/product-editor-enter-qa'));
+            File::put(base_path('.tmp/product-editor-enter-qa/modal.html'), $modal);
+            File::put(base_path('.tmp/product-editor-enter-qa/component.html'), $page->html());
+            File::put(base_path('.tmp/product-editor-enter-qa/snapshot.json'), json_encode($page->snapshot, JSON_THROW_ON_ERROR));
+            File::put(base_path('.tmp/product-editor-enter-qa/page.html'),
+                $this->get(PricingHufRetailCalculations::getUrl())->assertOk()->getContent());
+        }
+
+        $savedRows = PricingCalculationRow::orderBy('id')->get()->toArray();
+        $savedParameters = PricingParameter::orderBy('id')->get()->toArray();
+        $page->set('pricingEditor.manual.'.$this->lists['rh']->id.'_0', '19000')->assertHasNoErrors()
+            ->assertActionMounted('productPricing');
+        $preview = collect($page->instance()->pricingEditorPreview['prices'])->firstWhere('list', 'RH');
+        $this->assertEquals(19000, $preview['final']);
+        $this->assertSame($savedRows, PricingCalculationRow::orderBy('id')->get()->toArray());
+        $this->assertSame($savedParameters, PricingParameter::orderBy('id')->get()->toArray());
+        $page->call('unmountAction');
+        $this->assertSame($savedRows, PricingCalculationRow::orderBy('id')->get()->toArray());
+    }
+
     public function test_in_place_save_refreshes_prices_without_resetting_filters_pagination_or_columns(): void
     {
         $this->approve();

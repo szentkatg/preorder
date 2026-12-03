@@ -17,6 +17,11 @@ A bekerülési, HUF/devizás kisker-, nagyker-, disztribútori, áttekintő és
 beállítást használják. A mentés továbbra is valamennyi függő árat jóváhagyja;
 hibás előnézetnél a mentés letiltott. Az üzleti logika és jogosultságok nem változtak.
 
+A számbeviteli mezőkben az **Enter nem ment és nem hagy jóvá**. A beírt
+értékek az eddigi módon, 600 ms gépelési szünet után frissítik az előnézetet;
+az Enter ezt nem indítja újra és nem küld külön kérést. Végleges mentéshez
+továbbra is a felső **Minden ár mentése és jóváhagyása** gombot kell választani.
+
 ## Ellenőrzés
 
 Kapcsolódó ellenőrzés: **57 teszt, 594 ellenőrzés, sikeres** (termékenkénti

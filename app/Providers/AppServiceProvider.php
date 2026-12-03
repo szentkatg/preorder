@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Filament\Support\AdminTable;
 use App\Filament\Support\AdminTableState;
 use App\Http\Middleware\EnsurePartnerPortalIsAvailable;
 use App\Http\Middleware\RequirePartnerSeason;
@@ -26,6 +27,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(PricingOperationCache::class);
+        $this->app->bind(Table::class, AdminTable::class);
     }
 
     /**

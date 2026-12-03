@@ -198,14 +198,41 @@ function preorderCatalogAddedRows(string $table, array $rows, array $existingIds
     }
 }
 
-function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false): void
+function preorderColumnPresetsMigrationPath(): string
 {
+    return 'database/migrations/2026_12_03_100000_create_admin_column_presets_table.php';
+}
+
+function preorderColumnPresetsMigrationValidate(string $contents): void
+{
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $contents)) === '30cb211d924224c1caaad543e60aba056280f2810588abd1d5c6a01a786fdbea', 'Reviewed column preset migration content changed');
+}
+
+function preorderColumnPresetsAddedRows(string $table, array $rows, array $existingIds, int $batch): void
+{
+    syncGuard(in_array($table, ['permissions', 'migrations'], true), 'Unsupported column preset migration table');
+    $existingIds = array_map('strval', $existingIds);
+    $added = array_values(array_filter($rows, static fn ($row) => ! in_array((string) $row['id'], $existingIds, true)));
+    if ($table === 'permissions') {
+        syncGuard($added === [], 'Column presets must not add permissions');
+    } else {
+        syncGuard(count($added) === 1 && $added[0]['migration'] === basename(preorderColumnPresetsMigrationPath(), '.php')
+            && (int) $added[0]['batch'] === $batch, 'Unexpected column preset migration addition');
+    }
+}
+
+function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false): void
+{
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets <= 1, 'Only one schema preparation is supported');
     foreach ($paths as $path) {
         syncGuard(is_string($path) && $path !== '' && ! str_contains($path, "\n"), 'Invalid changed path');
         if ($prepareOrderStatusAudit && $path === preorderAuditMigrationPath()) {
             continue;
         }
         if ($prepareCatalog && $path === preorderCatalogMigrationPath()) {
+            continue;
+        }
+        if ($prepareColumnPresets && $path === preorderColumnPresetsMigrationPath()) {
             continue;
         }
         syncGuard(! preg_match('~^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)~', $path),
@@ -230,6 +257,8 @@ try {
     $runId = '__RUN_ID__';
     $prepareOrderStatusAudit = '__PREPARE_ORDER_STATUS_AUDIT__' === '1';
     $prepareCatalog = '__PREPARE_CATALOG_PROCESSING__' === '1';
+    $prepareColumnPresets = '__PREPARE_ADMIN_COLUMN_PRESETS__' === '1';
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets <= 1, 'Only one schema preparation is supported');
     $spec = preorderReleaseTarget($target);
     $nas = $target === 'Nas';
     $root = $spec['root'];
@@ -380,7 +409,7 @@ try {
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
-        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog);
+        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets);
         $prepareAudit = $prepareOrderStatusAudit && in_array(preorderAuditMigrationPath(), $changes, true);
         $migrationPreparation = null;
         if ($prepareAudit) {
@@ -405,6 +434,13 @@ try {
                 'permissions' => $db->query('SELECT id FROM permissions ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'migrations' => $db->query('SELECT id FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'batch' => (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1];
+        }
+        if ($prepareColumnPresets && in_array(preorderColumnPresetsMigrationPath(), $changes, true)) {
+            syncGuard($migrationPreparation === null, 'Only one schema preparation is supported');
+            preorderColumnPresetsMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderColumnPresetsMigrationPath()], $root)."\n");
+            syncGuard(! in_array('admin_column_presets', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true), 'Column preset table already exists; review baseline');
+            syncGuard(! in_array(basename(preorderColumnPresetsMigrationPath(), '.php'), $applied, true), 'Column preset migration already recorded; review baseline');
+            $migrationPreparation = ['kind' => 'column-presets'];
         }
         if (! is_dir($auditRoot)) {
             syncGuard(mkdir($auditRoot, 0700, true), 'Cannot create private audit root');
@@ -454,20 +490,23 @@ try {
     syncGuard($before['target'] === $expected && $before['head'] === $baseline, 'Backup does not match this release');
     $migrationPreparation = $before['migration_preparation'] ?? null;
     $catalogMigration = ($migrationPreparation['kind'] ?? null) === 'catalog';
-    syncGuard($migrationPreparation === null || ($catalogMigration ? $prepareCatalog : $prepareOrderStatusAudit), 'This release requires its explicit schema preparation option');
+    $columnPresetsMigration = ($migrationPreparation['kind'] ?? null) === 'column-presets';
+    $preparedMigrationPath = $catalogMigration ? preorderCatalogMigrationPath() : ($columnPresetsMigration ? preorderColumnPresetsMigrationPath() : preorderAuditMigrationPath());
+    $validatePreparedMigration = $catalogMigration ? 'preorderCatalogMigrationValidate' : ($columnPresetsMigration ? 'preorderColumnPresetsMigrationValidate' : 'preorderAuditMigrationValidate');
+    $validatePreparedRows = $catalogMigration ? 'preorderCatalogAddedRows' : ($columnPresetsMigration ? 'preorderColumnPresetsAddedRows' : 'preorderAuditAddedRows');
+    syncGuard($migrationPreparation === null || ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit)), 'This release requires its explicit schema preparation option');
     if ($mode === 'deploy') {
         syncGuard($head === $baseline && $app->isDownForMaintenance(), 'Server changed after backup');
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Fetched target changed');
-        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog);
+        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets);
         if ($migrationPreparation !== null) {
-            $catalogMigration ? preorderCatalogMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderCatalogMigrationPath()], $root)."\n")
-                : preorderAuditMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderAuditMigrationPath()], $root)."\n");
+            $validatePreparedMigration(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n");
         }
         syncRun(['git', 'merge', '--ff-only', $expected], 'fast-forward', $root, $audit);
         syncRun([$php, 'artisan', 'optimize:clear', '--no-interaction'], 'optimize-clear', $root, $audit);
         if ($migrationPreparation !== null) {
-            $migrationPath = $catalogMigration ? preorderCatalogMigrationPath() : preorderAuditMigrationPath();
-            $catalogMigration ? preorderCatalogMigrationValidate(file_get_contents($root.'/'.$migrationPath)) : preorderAuditMigrationValidate(file_get_contents($root.'/'.$migrationPath));
+            $migrationPath = $preparedMigrationPath;
+            $validatePreparedMigration(file_get_contents($root.'/'.$migrationPath));
             syncRun([$php, 'artisan', 'migrate', '--path='.$migrationPath, '--force', '--no-interaction'], 'reviewed-migration', $root, $audit);
         }
         if (array_key_exists('filament:optimize-clear', Artisan::all())) {
@@ -499,10 +538,9 @@ try {
     if ($migrationPreparation !== null) {
         foreach (['permissions', 'migrations'] as $table) {
             $rows = $db->query('SELECT * FROM `'.$table.'` ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
-            $catalogMigration ? preorderCatalogAddedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch'])
-                : preorderAuditAddedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
+            $validatePreparedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
         }
-        $addedTables = $catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ['order_status_logs'];
+        $addedTables = $catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs']);
         $expectedTables = [...$before['tables'], ...$addedTables];
         $actualTables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
         sort($expectedTables);

@@ -5,12 +5,17 @@
 1. **Árprojektek → Új árprojekt**: szezon, név és státusz megadása.
 2. **Létrehozás és termékek kiválasztása**: a program a termékkiválasztóhoz lép.
 3. Csak a projekt szezonjához tartozó, még egyetlen árprojektbe sem felvett
-   termékek látszanak. Főcsoportra, márkára és rendelőlap típusra többválasztós szűrő van;
+   termékek látszanak. Szezonra, főcsoportra, márkára, rendelőlap típusra és exkluzivitásra többválasztós szűrő van;
    modellkódra, névre és anyagösszetételre keresni is lehet.
 4. Kijelölés után **Kijelölt termékek felvétele**, majd megerősítés.
    Az árak ettől még nem számolódnak ki. Több ütemben is felvehetők termékek.
 5. Vissza a projekthez: **Árprojekt termékei** fül mutatja a teljes tagságot,
    akkor is, ha még nincs kalkuláció. Innen újra megnyitható a termékválasztó.
+
+A termékfelvételi és a meglévő árprojekttermék-listán ugyanaz az öt szűrő érhető el.
+A szűrőpanelen a címke balra, a választó mellette jobbra jelenik meg, kompakt sorközzel.
+A szezonválasztás nem oldja fel a projekt szezonkorlátját: más szezon választása
+nem kínál fel idegen termékeket. Az exkluzivitás a törzsben rögzített értékekből választható.
 
 A **Főcsoport (kód és név)** szűrő a termékek felvételénél és az árprojekt
 terméklistájában is elérhető. Egyszerre több főcsoport választható;

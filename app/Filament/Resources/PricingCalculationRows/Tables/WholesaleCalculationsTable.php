@@ -13,11 +13,7 @@ class WholesaleCalculationsTable
     {
         $table = HufRetailCalculationsTable::configure($table, $currency, WholesalePriceReviewService::class);
         $shared = $table->getColumns();
-        foreach ($table->getToolbarActions() as $action) {
-            if ($action->getName() === 'approveRetailBulk') {
-                $action->label('Kijelölt nagyker árak jóváhagyása');
-            }
-        }
+        $table->getBulkAction('approveRetailBulk')?->label('Kijelölt nagyker árak jóváhagyása');
 
         return $table->columns([
             $shared['pricingProject.name'], $shared['priceList.code'], $shared['product.catalog_group_name_hu'],
