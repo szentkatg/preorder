@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Filament\Resources\PricingCalculationRows\Pages\CreatePricingCalculationRow;
 use App\Filament\Resources\PricingCalculationRows\Pages\EditPricingCalculationRow;
 use App\Filament\Resources\PricingProjects\Pages\CreatePricingProject;
+use App\Filament\Resources\PricingProjects\Pages\EditPricingProject;
 use App\Filament\Resources\PricingProjects\Pages\SelectPricingProjectProducts;
 use App\Filament\Resources\PricingProjects\PricingProjectResource;
+use App\Filament\Resources\PricingProjects\RelationManagers\ProductsRelationManager;
 use App\Models\Brand;
 use App\Models\Currency;
 use App\Models\ItemMainGroup;
@@ -107,6 +109,60 @@ class PricingProjectProductsTest extends TestCase
         $this->assertSame($before, $restored->instance()->tableFilters);
         $this->assertSame('product', $restored->instance()->tableSearch);
         $restored->resetTableFilters()->searchTable('')->assertCanSeeTableRecords([$this->other]);
+    }
+
+    private function thirdMainGroupProduct(): Product
+    {
+        $shoes = ItemMainGroup::create(['code' => 'S05', 'name' => 'Cipő', 'active' => true]);
+        $this->other->update(['item_main_group_id' => $shoes->id]);
+        $shirts = ItemMainGroup::create(['code' => 'T16', 'name' => 'Póló', 'active' => true]);
+        $third = $this->other->replicate();
+        $third->fill(['model_code' => 'third', 'name_hu' => 'third', 'item_main_group_id' => $shirts->id])->save();
+
+        return $third;
+    }
+
+    public function test_product_picker_filters_multiple_main_groups_and_searches_code_or_name(): void
+    {
+        $third = $this->thirdMainGroupProduct();
+        $page = Livewire::test(SelectPricingProjectProducts::class, ['record' => $this->project->id]);
+        $filter = $page->instance()->getTable()->getFilter('item_main_group_id');
+        $this->assertTrue($filter->isMultiple());
+        $this->assertSame(['code', 'name'], $filter->getSearchable());
+        $field = $page->instance()->getTableFiltersForm()->getComponentByStatePath('item_main_group_id.values');
+        $this->assertSame('S05 - Cipő', $field->getOptions()[$this->other->item_main_group_id]);
+        $this->assertArrayHasKey($this->other->item_main_group_id, $field->getSearchResults('S05'));
+        $this->assertArrayHasKey($this->other->item_main_group_id, $field->getSearchResults('Cipő'));
+        $page->filterTable('item_main_group_id', [$this->product->item_main_group_id, $this->other->item_main_group_id])
+            ->assertCanSeeTableRecords([$this->product, $this->other])->assertCanNotSeeTableRecords([$third]);
+        Livewire::test(SelectPricingProjectProducts::class, ['record' => $this->project->id])
+            ->assertCanSeeTableRecords([$this->product, $this->other])->assertCanNotSeeTableRecords([$third]);
+        $page->filterTable('brand_id', [$this->product->brand_id])->assertCanSeeTableRecords([$this->product])
+            ->assertCanNotSeeTableRecords([$this->other, $third]);
+        $page->resetTableFilters()->assertCanSeeTableRecords([$this->product, $this->other, $third]);
+    }
+
+    public function test_project_product_list_filters_multiple_main_groups_without_escaping_the_project(): void
+    {
+        $third = $this->thirdMainGroupProduct();
+        $this->add([$this->product->id, $this->other->id, $third->id]);
+        $outside = $this->product->replicate();
+        $outside->model_code = 'outside-project';
+        $outside->save();
+        $page = Livewire::test(ProductsRelationManager::class, ['ownerRecord' => $this->project,
+            'pageClass' => EditPricingProject::class]);
+        $filter = $page->instance()->getTable()->getFilter('item_main_group_id');
+        $this->assertTrue($filter->isMultiple());
+        $this->assertSame(['code', 'name'], $filter->getSearchable());
+        $field = $page->instance()->getTableFiltersForm()->getComponentByStatePath('item_main_group_id.values');
+        $this->assertSame('BAG - Táska', $field->getOptions()[$this->product->item_main_group_id]);
+        $this->assertArrayHasKey($this->product->item_main_group_id, $field->getSearchResults('BAG'));
+        $this->assertArrayHasKey($this->product->item_main_group_id, $field->getSearchResults('Táska'));
+        $page->filterTable('item_main_group_id', [$this->product->item_main_group_id, $this->other->item_main_group_id])
+            ->assertCanSeeTableRecords([$this->product, $this->other])->assertCanNotSeeTableRecords([$third, $outside]);
+        $page->filterTable('item_main_group_id', [$third->item_main_group_id])
+            ->assertCanSeeTableRecords([$third])->assertCanNotSeeTableRecords([$this->product, $this->other, $outside]);
+        $page->resetTableFilters()->assertCanSeeTableRecords([$this->product, $this->other, $third])->assertCanNotSeeTableRecords([$outside]);
     }
 
     public function test_candidates_exclude_other_seasons_and_all_assigned_products_including_closed_projects(): void

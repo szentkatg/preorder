@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\PricingProjects\RelationManagers;
 
 use App\Filament\Resources\PricingProjects\PricingProjectResource;
+use App\Models\ItemMainGroup;
 use App\Models\PricingCalculationRow;
 use App\Models\Product;
 use App\Services\Pricing\PricingProjectProductService;
@@ -17,6 +18,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
@@ -41,6 +43,10 @@ class ProductsRelationManager extends RelationManager
             TextColumn::make('material_composition')->label('Anyagösszetétel'),
             IconColumn::make('active')->label('Aktív')->boolean(),
             IconColumn::make('visible_to_partners')->label('Partnerportálon látható')->boolean()->sortable()->toggleable(),
+        ])->filters([
+            SelectFilter::make('item_main_group_id')->label('Főcsoport (kód és név)')
+                ->relationship('itemMainGroup', 'code')->multiple()->searchable(['code', 'name'])->preload()
+                ->getOptionLabelFromRecordUsing(fn (ItemMainGroup $record) => $record->codeAndName()),
         ])->defaultPaginationPageOption(100)->paginationPageOptions([50, 100, 250, 500, 'all'])->headerActions([
             Action::make('selectProducts')->label('Termékek felvétele')->icon('heroicon-o-plus')
                 ->visible(fn () => $this->getOwnerRecord()->isOpenForPricing() && Gate::allows('update', $this->getOwnerRecord())

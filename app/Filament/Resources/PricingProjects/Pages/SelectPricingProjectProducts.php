@@ -4,6 +4,7 @@ namespace App\Filament\Resources\PricingProjects\Pages;
 
 use App\Filament\Resources\PricingProjects\PricingProjectResource;
 use App\Filament\Support\AdminResourceTable;
+use App\Models\ItemMainGroup;
 use App\Services\Pricing\PricingProjectProductService;
 use DomainException;
 use Filament\Actions\Action;
@@ -60,6 +61,9 @@ class SelectPricingProjectProducts extends Page implements HasTable
                 IconColumn::make('active')->label('Aktív')->boolean(),
             ])
             ->filters([
+                SelectFilter::make('item_main_group_id')->label('Főcsoport (kód és név)')
+                    ->relationship('itemMainGroup', 'code')->multiple()->searchable(['code', 'name'])->preload()
+                    ->getOptionLabelFromRecordUsing(fn (ItemMainGroup $record) => $record->codeAndName()),
                 SelectFilter::make('brand_id')->label('Márka')->relationship('brand', 'code')->multiple()->searchable()->preload()
                     ->getOptionLabelFromRecordUsing(fn ($record) => $record->translate('name') ?: $record->code),
                 SelectFilter::make('order_sheet_type_id')->label('Rendelőlap típusa')->relationship('orderSheetType', 'code')->multiple()->searchable()->preload()
