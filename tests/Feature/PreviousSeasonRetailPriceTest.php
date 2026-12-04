@@ -34,6 +34,7 @@ use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -105,6 +106,156 @@ class PreviousSeasonRetailPriceTest extends TestCase
         $this->assertEquals(9990, $this->query()->firstOrFail()->previous_season_price);
         $this->product->update(['name_hu' => 'NACK']);
         $this->assertEquals(9990, $this->query()->firstOrFail()->previous_season_price);
+    }
+
+    public static function mixedSeasonSuffixes(): array
+    {
+        return [
+            ['PEAKW27', 'PEAK26'], ['PEAK27', 'PEAKW26'], ['PEAK27', 'PEAK26'],
+            [' PEAK27 ', 'peak26'], ['TÁSKA27', 'TÁSKAW26'], ['PEAK', 'PEAK26'], ['PEAK27', 'PEAK'], ['PEAKS27', 'PEAKSW26'],
+        ];
+    }
+
+    #[DataProvider('mixedSeasonSuffixes')]
+    public function test_full_season_and_year_only_suffixes_can_be_mixed(string $current, string $previous): void
+    {
+        $this->product->update(['name_hu' => $current]);
+        $this->pair->update(['name_hu' => $previous]);
+        $shown = $this->query()->sole();
+        $this->assertEquals(9990, $shown->previous_season_price);
+        $this->assertSame('W26', $shown->previous_season_price_season_code);
+        $this->assertEquals($this->pair->id, $shown->matched_previous_product_id);
+    }
+
+    public function test_other_season_type_and_empty_base_names_are_not_falsely_matched(): void
+    {
+        $this->product->update(['name_hu' => 'PEAKS27']);
+        $this->pair->update(['name_hu' => 'PEAK26']);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $this->product->update(['name_hu' => '27']);
+        $this->pair->update(['name_hu' => '26']);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+    }
+
+    private function olderPair(string $name = 'NACK25'): Product
+    {
+        $season = Season::firstOrCreate(['code' => 'W25'], ['name' => 'Tél 25']);
+        $product = $this->product($season, $name, 'OLDER'.Product::count());
+        PriceListItem::create(['price_list_id' => $this->list->id, 'season_id' => $season->id, 'product_id' => $product->id, 'net_price' => 7990]);
+
+        return $product;
+    }
+
+    public function test_older_season_price_is_used_only_when_the_previous_list_has_no_price(): void
+    {
+        $older = $this->olderPair();
+        $this->assertEquals(9990, $this->query()->sole()->previous_season_price);
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $shown = $this->query()->sole();
+        $this->assertEquals(7990, $shown->previous_season_price);
+        $this->assertSame('W25', $shown->previous_season_price_season_code);
+        // The direct previous-season pair used by purchase-price comparisons
+        // is not silently replaced by the retail-price fallback.
+        $this->assertEquals($this->pair->id, $shown->matched_previous_product_id);
+        $this->offer($this->pair, 5, 'USD');
+        $this->offer($older, 1, 'USD');
+        $this->assertEquals(5, $this->purchaseComparison()->previous_season_purchase_price);
+    }
+
+    public function test_no_immediate_pair_or_even_missing_previous_season_can_fall_back(): void
+    {
+        $this->olderPair();
+        $this->pair->update(['name_hu' => 'OTHER26']);
+        $this->assertEquals(7990, $this->query()->sole()->previous_season_price);
+        $this->previous->update(['code' => 'CUSTOM26']);
+        $shown = $this->query()->sole();
+        $this->assertEquals(7990, $shown->previous_season_price);
+        $this->assertSame('W25', $shown->previous_season_price_season_code);
+    }
+
+    public function test_ambiguity_in_either_historical_season_is_not_hidden_by_fallback(): void
+    {
+        $older = $this->olderPair();
+        $duplicate = $this->product($this->previous, 'NACK26', 'DUP26');
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $duplicate->delete();
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $this->product($older->season, 'NACKW25', 'DUP25');
+        $shown = $this->query()->sole();
+        $this->assertNull($shown->previous_season_price);
+        $this->assertNull($shown->previous_season_price_season_code);
+        $this->assertEquals(2, $shown->previous_season_fallback_match_count);
+    }
+
+    public function test_manual_pair_and_explicit_none_are_never_overridden_by_an_older_price(): void
+    {
+        $this->olderPair();
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $service = app(PreviousSeasonRetailPriceService::class);
+        $service->setPair($this->project, $this->product, 'manual', $this->pair->id);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $service->setPair($this->project, $this->product, 'none', null);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $service->setPair($this->project, $this->product, 'auto', null);
+        $this->assertEquals(7990, $this->query()->sole()->previous_season_price);
+    }
+
+    public function test_zero_price_is_a_real_price_and_fallback_stays_in_the_same_list_and_season_type(): void
+    {
+        $this->olderPair();
+        PriceListItem::where('season_id', $this->previous->id)->update(['net_price' => 0]);
+        $shown = $this->query()->sole();
+        $this->assertEquals(0, $shown->previous_season_price);
+        $this->assertSame('W26', $shown->previous_season_price_season_code);
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        PriceListItem::where('season_id', Season::where('code', 'W25')->value('id'))->update(['season_id' => $this->previous->id]);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+    }
+
+    public function test_fallback_does_not_use_another_brand_list_or_third_older_season(): void
+    {
+        $older = $this->olderPair();
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $otherList = PriceList::create(['code' => 'OTHER', 'name' => 'Másik', 'type' => 'retail', 'currency_id' => $this->list->currency_id]);
+        $item = PriceListItem::where('product_id', $older->id)->sole();
+        $item->update(['price_list_id' => $otherList->id]);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $item->update(['price_list_id' => $this->list->id]);
+        $older->update(['brand_id' => Brand::create(['code' => 'OTHER', 'name' => 'Másik'])->id]);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+        $older->update(['brand_id' => null]);
+        $this->assertEquals(7990, $this->query()->sole()->previous_season_price);
+        $older->season->update(['code' => 'W24']);
+        $this->assertNull($this->query()->sole()->previous_season_price);
+    }
+
+    public function test_summer_seasons_also_support_year_only_and_two_year_lookback(): void
+    {
+        $this->current->update(['code' => 'S27']);
+        $this->previous->update(['code' => 'S26']);
+        $this->product->update(['name_hu' => 'PEAK27']);
+        $this->pair->update(['name_hu' => 'PEAKS26']);
+        $this->assertEquals(9990, $this->query()->sole()->previous_season_price);
+        $season = Season::create(['code' => 'S25', 'name' => 'Nyár 25']);
+        $older = $this->product($season, 'PEAK25', 'SUMMER_OLD');
+        PriceListItem::create(['price_list_id' => $this->list->id, 'season_id' => $season->id, 'product_id' => $older->id, 'net_price' => 6590]);
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $shown = $this->query()->sole();
+        $this->assertEquals(6590, $shown->previous_season_price);
+        $this->assertSame('S25', $shown->previous_season_price_season_code);
+    }
+
+    public function test_fallback_price_can_be_filtered_sorted_and_identified_in_the_tooltip(): void
+    {
+        $this->olderPair();
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        $page = Livewire::test(PricingHufRetailCalculations::class)
+            ->sortTable('previous_season_price')->searchTableColumns(['previous_season_price' => '7990'])
+            ->assertCanSeeTableRecords([$this->row]);
+        $shown = $page->instance()->getFilteredTableQuery()->whereKey($this->row->id)->sole();
+        $this->assertSame('W25', $shown->previous_season_price_season_code);
+        $tooltip = $page->instance()->getTable()->getColumn('previous_season_price')->record($shown)->getTooltip();
+        $this->assertStringContainsString('W25', $tooltip);
     }
 
     public function test_accented_names_and_whitespace_are_matched_without_truncating_extra_characters(): void
@@ -261,6 +412,39 @@ class PreviousSeasonRetailPriceTest extends TestCase
             $this->assertCount(400, $records);
             $this->assertCount(400, $records->filter(fn ($record): bool => $record->previous_season_price !== null));
             $this->assertLessThanOrEqual(12, count(DB::getQueryLog()));
+            if (getenv('PREORDER_PRICE_QUERY_BENCHMARK')) {
+                fwrite(STDERR, json_encode(['historical_price_models' => $records->count(),
+                    'queries' => count(DB::getQueryLog()), 'query_ms' => array_sum(array_column(DB::getQueryLog(), 'time'))]).PHP_EOL);
+            }
+        } finally {
+            DB::disableQueryLog();
+        }
+    }
+
+    public function test_four_hundred_fallbacks_also_use_a_constant_number_of_queries(): void
+    {
+        $older = $this->olderPair()->season;
+        PriceListItem::where('season_id', $this->previous->id)->delete();
+        for ($index = 1; $index < 400; $index++) {
+            $current = $this->product($this->current, 'MODEL'.$index.'27', 'NEW'.$index);
+            $this->product($this->previous, 'MODEL'.$index.'W26', 'OLD'.$index);
+            $prior = $this->product($older, 'MODEL'.$index.'25', 'OLDER_'.$index);
+            PriceListItem::create(['price_list_id' => $this->list->id, 'season_id' => $older->id, 'product_id' => $prior->id, 'net_price' => 1000 + $index]);
+            PricingCalculationRow::create(['pricing_project_id' => $this->project->id, 'product_id' => $current->id,
+                'currency_id' => $this->list->currency_id, 'price_type' => 'retail', 'price_list_id' => $this->list->id]);
+        }
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+        try {
+            $records = app(PreviousSeasonRetailPriceService::class)->addColumns(
+                PricingCalculationRow::where('pricing_project_id', $this->project->id), $this->current->id)->get();
+            $this->assertCount(400, $records);
+            $this->assertCount(400, $records->where('previous_season_price_season_code', 'W25'));
+            $this->assertLessThanOrEqual(3, count(DB::getQueryLog()));
+            if (getenv('PREORDER_PRICE_QUERY_BENCHMARK')) {
+                fwrite(STDERR, json_encode(['historical_price_models' => $records->count(), 'fallback' => true,
+                    'queries' => count(DB::getQueryLog()), 'query_ms' => array_sum(array_column(DB::getQueryLog(), 'time'))]).PHP_EOL);
+            }
         } finally {
             DB::disableQueryLog();
         }

@@ -307,6 +307,7 @@ class ProductPricingWorkspaceTest extends TestCase
         $prices = collect($preview['prices'])->keyBy('list');
         foreach (['RH' => 17990, 'RE' => 49.95, 'WH' => 7200, 'WE' => 20, 'DE' => 18] as $code => $value) {
             $this->assertEquals($value, $prices[$code]['previous_season_price']);
+            $this->assertSame('W26', $prices[$code]['previous_season_price_season_code']);
         }
         $this->assertNull($prices['OH']['previous_season_price']);
         // Manual pairing overrides the automatic name match; disabling it must not guess a price.
@@ -316,6 +317,18 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertSame([null], array_values(array_unique(array_column($preview['prices'], 'previous_season_price'))));
         $this->product->update(['previous_season_product_id' => $prior->id]);
         $this->assertEquals(17990, collect($this->settings()['initial_preview']['prices'])->firstWhere('list', 'RH')['previous_season_price']);
+    }
+
+    public function test_product_editor_marks_a_price_sourced_from_two_seasons_back(): void
+    {
+        $older = Season::create(['code' => 'W25', 'name' => 'Tél 25', 'active' => false]);
+        $prior = Product::create(['model_code' => 'OLDER', 'name_hu' => 'TEST25', 'season_id' => $older->id,
+            'brand_id' => $this->product->brand_id, 'item_main_group_id' => $this->product->item_main_group_id]);
+        PriceListItem::create(['price_list_id' => $this->lists['rh']->id, 'product_id' => $prior->id,
+            'season_id' => $older->id, 'net_price' => 15990]);
+        $shown = collect($this->settings()['initial_preview']['prices'])->firstWhere('list', 'RH');
+        $this->assertEquals(15990, $shown['previous_season_price']);
+        $this->assertSame('W25', $shown['previous_season_price_season_code']);
     }
 
     public function test_foreign_manual_fill_in_modal_is_preview_only_until_explicit_save(): void

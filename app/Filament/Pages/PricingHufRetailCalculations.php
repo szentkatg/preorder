@@ -12,9 +12,8 @@ use App\Filament\Support\Concerns\HasPricingMultiplierAverages;
 use App\Filament\Support\Concerns\HasPricingProjectContext;
 use App\Filament\Support\Concerns\HasPricingTablePreferences;
 use App\Filament\Support\Concerns\HasProductPricingEditor;
+use App\Filament\Support\PricingHistoricalColumns;
 use App\Models\PricingCalculationRow;
-use App\Services\Pricing\PreviousSeasonRetailPriceService;
-use App\Services\Pricing\RetailSeasonPurchasePriceComparison;
 use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Filament\Actions\Action;
 use Filament\Pages\Page;
@@ -140,11 +139,8 @@ class PricingHufRetailCalculations extends Page implements HasTable
         unset($filters['pricing_project_id']);
         $table->filters(array_values($filters))
             ->modifyQueryUsing(function (Builder $query): Builder {
-                $seasonId = $this->pricingSelectedProject?->season_id;
-                $query = app(PreviousSeasonRetailPriceService::class)->addColumns($this->scopePricingProjectContext($query), $seasonId);
-
-                return $this->retailCurrencyCode() === 'HUF'
-                    ? app(RetailSeasonPurchasePriceComparison::class)->addColumns($query, $seasonId) : $query;
+                return PricingHistoricalColumns::configure($this->scopePricingProjectContext($query), $this,
+                    retailPrice: true, purchasePrices: $this->retailCurrencyCode() === 'HUF');
             });
 
         return AdminResourceTable::configure(

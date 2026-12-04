@@ -3,6 +3,7 @@
     window.__adminTableScrollEnhancer = true;
 
     const tables = new Map();
+    const modalPositions = new Map();
     let frame = null;
     let needsRescan = false;
     let livewireHookRegistered = false;
@@ -11,6 +12,90 @@
     function setStyle(element, property, value) {
         if (element.style.getPropertyValue(property) !== value) element.style.setProperty(property, value);
     }
+
+    function tableKey(container) {
+        const owner = container.closest('[wire\\:id]');
+        const siblings = Array.from(document.querySelectorAll('.fi-ta-content-ctn'))
+            .filter(candidate => candidate.closest('[wire\\:id]') === owner);
+        return JSON.stringify([owner?.getAttribute('wire:id') || window.location?.pathname || 'page', siblings.indexOf(container)]);
+    }
+
+    function forgetModal(modal) {
+        const state = modalPositions.get(modal);
+        if (!state) return;
+        state.observer.disconnect();
+        window.clearTimeout(state.timer);
+        modalPositions.delete(modal);
+    }
+
+    function restoreModalPosition(modal, state) {
+        if (modalPositions.get(modal) !== state || !state.closing) return;
+        for (const point of state.points) {
+            // A saved action can replace the content node. Match its Livewire
+            // owner/table slot, not a row number or the now-focused element.
+            const entry = tables.get(point.container) || Array.from(tables.values()).find(candidate => candidate.key === point.key);
+            if (!entry || !entry.container.getClientRects().length) continue;
+            entry.container.scrollLeft = point.left;
+            entry.container.scrollTop = point.top;
+            entry.scrollbar.scrollLeft = entry.container.scrollLeft;
+        }
+    }
+
+    function closeModal(modal) {
+        const state = modalPositions.get(modal);
+        if (!state || state.closing) return;
+        state.closing = true;
+        state.observer.disconnect();
+        restoreModalPosition(modal, state);
+        // Alpine restores focus asynchronously, and Livewire can morph after
+        // the close event. Restore after both, without a permanent scroll lock.
+        window.requestAnimationFrame(() => {
+            restoreModalPosition(modal, state);
+            window.requestAnimationFrame(() => restoreModalPosition(modal, state));
+        });
+        state.timer = window.setTimeout(() => {
+            restoreModalPosition(modal, state);
+            if (modalPositions.get(modal) === state) forgetModal(modal);
+        }, 350);
+    }
+
+    function restoreClosingPositions() {
+        for (const [modal, state] of modalPositions) restoreModalPosition(modal, state);
+    }
+
+    document.addEventListener('focusin', () => {
+        if (modalPositions.size) window.queueMicrotask(restoreClosingPositions);
+    });
+
+    document.addEventListener('x-modal-opened', event => {
+        const modal = document.getElementById(event.detail?.id);
+        if (!modal) return;
+        forgetModal(modal);
+        const observer = new MutationObserver(() => {
+            if (!modal.classList.contains('fi-modal-open')) closeModal(modal);
+        });
+        modalPositions.set(modal, { observer, closing: false, timer: null,
+            points: Array.from(tables.values()).filter(entry => !modal.contains(entry.container) && entry.container.getClientRects().length)
+                .map(entry => ({ container: entry.container, key: entry.key, left: entry.container.scrollLeft, top: entry.container.scrollTop })) });
+        // Also covers Filament's closeQuietly(), which emits no modal-closed event.
+        observer.observe(modal, { attributes: true, attributeFilter: ['class'] });
+    });
+    window.addEventListener('modal-closed', event => {
+        for (const modal of modalPositions.keys()) if (modal.id === event.detail?.id) closeModal(modal);
+    });
+
+    function cancelClosingRestores(event) {
+        for (const [modal, state] of modalPositions) {
+            if (state.closing && !modal.contains(event.target)) forgetModal(modal);
+        }
+    }
+    // Real user navigation wins over the brief focus-restoration settling window.
+    for (const name of ['pointerdown', 'wheel', 'touchmove', 'keydown']) {
+        document.addEventListener(name, cancelClosingRestores, { capture: true, passive: true });
+    }
+    document.addEventListener('livewire:navigating', () => {
+        for (const modal of modalPositions.keys()) forgetModal(modal);
+    });
 
     function register(container) {
         const host = container.closest('.fi-ta-main') || container.parentElement;
@@ -26,10 +111,13 @@
         // A real flow item AFTER pagination/filters: it can never cover the last row.
         host.append(scrollbar);
         container.dataset.adminTableScrollEnhanced = 'true';
-        const entry = { container, host, scrollbar, content, syncing: false };
+        const entry = { container, host, scrollbar, content, syncing: false, key: tableKey(container) };
         tables.set(container, entry);
 
         container.addEventListener('scroll', () => {
+            // Native focus scrolling also emits scroll. Correct it before paint,
+            // rather than waiting for the end of the modal's close transition.
+            restoreClosingPositions();
             if (!entry.syncing) scrollbar.scrollLeft = container.scrollLeft;
         }, { passive: true });
         scrollbar.addEventListener('scroll', () => {
@@ -162,6 +250,10 @@
                 scanContainers();
             }
             for (const entry of tables.values()) updateTable(entry);
+            for (const [modal, state] of modalPositions) {
+                if (modal.isConnected === false) closeModal(modal);
+                restoreModalPosition(modal, state);
+            }
         });
     }
 

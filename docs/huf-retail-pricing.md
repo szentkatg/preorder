@@ -74,6 +74,35 @@ nem növeli minden további Livewire-kérés méretét. A táblázatból csak a 
 cellák és fejlécátlagok frissülnek, a sorrend, szűrés és oszlopbeállítás megmarad.
 A publikált árak nem módosulnak. Nincs migráció, új jogosultság vagy frontendbuild.
 
+### Devizás manuális árak vágólapról (2026-12-04)
+
+A **Devizás kisker árak** oldalon is elérhető a **Manuális árak vágólapról**
+művelet. Először válaszd ki a pénznemet (EUR, CZK, RON vagy PLN), majd a
+felugró ablakban az adott pénznemhez tartozó kisker árlistát. Egyetlen
+lehetőségnél az árlista előre ki van töltve; több azonos pénznemű árlistánál
+kötelező választani. Csak az aktuális árprojektben már kiszámított, aktív
+kisker árlisták választhatók, outlet árlista nem.
+
+Excelből két oszlopot másolj: **modellkód és manuális ár**. Az ár a kiválasztott
+árlista pénznemében értendő, nincs átváltás. Például EUR-nál
+`B10024-W27` + `29,95` vagy `29.95 EUR`. A pénznemnek megfelelő jelölés
+is elfogadott: EUR/€, CZK/Kč, RON/lei, PLN/zł. Más pénznem utótagja hibás
+sorként szerepel; eltérő pénznemet megnevező fejléc esetén a teljes betöltés
+elutasításra kerül. Pénznemjelölés nélküli szám mindig a választott pénznem.
+
+A HUF-os beolvasás összes egyéb szabálya érvényes: kódtisztítás,
+kalkulált árral egyező sorok kihagyása, változatlan manuális ár jóváhagyásának
+megőrzése, hibás és nem talált sorok részletes listázása. Az eredményablakban
+az árlista és a pénznem is látható. Más projekt, pénznem, HUF-forrássor vagy
+azonos pénznemű másik árlista nem módosul. A függő nagyker/outlet árakat
+felülvizsgálatra jelöljük, de nem írjuk át és nem hagyjuk jóvá automatikusan.
+A táblázat szűrése, rendezése és oszlopbeállításai megmaradnak.
+
+Technikailag a közös `RetailClipboardImportService` és `HasRetailClipboardImport`
+végzi a feldolgozást. A HUF-os szolgáltatás és művelet eredeti neve, háromparaméteres
+API-ja kompatibilis marad, és a HUF-művelet a devizás oldalon továbbra sem hívható.
+Nincs új jogosultság, migráció vagy frontendbuild.
+
 ## Értékkel súlyozott szorzóátlagok (2026-10-16)
 
 Az összes árképzési fejlécátlag a korábbi számtani átlag helyett az
@@ -897,21 +926,31 @@ git pull --ff-only
 A HUF és mind a négy devizás listában szerepel az **Előző szezon kisker** oszlop.
 Az aktuális árprojekt szezonkódjából keressük az előző, azonos típusú szezont:
 `W27 → W26`, `S27 → S26`. Nem a szezon ID-ja, sorrendje vagy aktív állapota számít.
-Nem támogatott szezonkód vagy nem létező előző szezon esetén nincs automatikus pár.
+Nem támogatott szezonkód esetén nincs automatikus pár. Automatikus módban ár
+hiányában még egy korábbi azonos típusú szezonra visszanézünk (`W27 → W26 → W25`,
+`S27 → S26 → S25`), akkor is, ha a közvetlen előző szezon törzsadata hiányzik.
 
 A párosítás **Magyar név** (`products.name_hu`) alapján történik:
-csak a saját szezonkóddal egyező utolsó három karaktert vágjuk le, mindkét oldalon.
-`NACKW27` és `NACKW26`, illetve `NACKW27` és első szezonos `NACK` ezért pár lehet.
+mindkét oldalon levágjuk a saját szezonkóddal egyező három karaktert, vagy a saját
+évszámnak megfelelő utolsó két karaktert. Így a `PEAKW27–PEAK26`,
+`PEAK27–PEAKW26`, `PEAK27–PEAK26`, illetve az első szezonos `PEAK` is párosítható.
 `NACKW25` végéről W26-ban nem vágunk le semmit. A név széleit és kis/nagybetűs
 eltéréseit normalizáljuk; azonos márkán belül pontosan egy találat szükséges.
 Hiányzó név vagy több találat esetén nem választunk önkényesen.
 
-A kijelzett érték a pár **azonos árlistához és előző szezonhoz tartozó aktuális
+A kijelzett érték a pár **azonos árlistához és korábbi szezonhoz tartozó aktuális
 `price_list_items.net_price` értéke**, nem a régi kalkulált ár, nem más árlista ára,
 és nem számoljuk át másik pénznemről. Hiányzó pár/ár esetén `-` jelenik meg,
 nem nulla. A tooltip megkülönbözteti a többértelmű párt, a kizárt párosítást
 és a meglévő párhoz hiányzó árlistatételt. Az oszlop rendezhető, szűrhető,
-tizedesei beállíthatók és Excelbe valódi számként kerül.
+tizedesei beállíthatók és Excelbe valódi számként kerül. A tooltip jelzi a forrás
+szezonkódját; a termékenkénti árkezelésben az ár mellett is megjelenik (pl. W25).
+
+A közvetlen előző szezon ára elsőbbséget kap; a nulla valódi ár, nem hiány.
+Többértelmű névegyezést nem fedünk el egy régebbi szezon árával. A kézi párosítás
+és a kézzel beállított „nincs pár” nem indít tartalék keresést.
+Az előző évi beszerzési ár továbbra is a közvetlen előző szezon párjához és saját
+árfolyamához kötött; az árlistás tartalék keresés ezt nem változtatja meg.
 
 A sor **Előző szezon párosítása** műveletével:
 
@@ -923,7 +962,40 @@ A kézi választást a terméken tároljuk (`previous_season_product_id` és
 `previous_season_match_override`), így minden árlistán ugyanaz a termékpár érvényes.
 Az automatikus párosítás megtekintéskor nem ír az adatbázisba. A párosítás
 nem módosítja az árakat, kalkulációt vagy jóváhagyási státuszt.
+Az olvasás a listák lekérdezésekor (szűrés/rendezés/export), illetve a
+termékenkénti árnézet összeállításakor történik. Nincs külön importálási vagy
+újrakalkulálási lépése. A keresés név/márka szerint csoportosított SQL-t használ,
+nem termékenként indít adatbázis-kérést. A 2026-12-04-i helyi SQLite-próbában
+400 modell lekérdezése 9 kérés / kb. 1050 ms helyett 3 kérés / kb. 17 ms volt;
+400 tényleges tartalék keresés is 3 kérés / kb. 71 ms. Ezek lekérdezési idők,
+nem a teljes oldal betöltési ideje, és nem éles szerveren mért adatok.
 Kézi módosításhoz kalkulációs sor **Update** és termék **Update** jog is szükséges.
+
+### Rejtett történeti oszlopok és szűrési teljesítmény (2026-12-04)
+
+A HUF/devizás kisker listák és a teljes áttekintés a történeti árakat csak akkor
+kérik a sorokhoz, ha az érintett oszlop látható, vagy aktív keresés/rendezés igényli.
+A `PricingHistoricalColumns` közös réteg a tényleges SELECT előtt ellenőrzi az
+aktuális oszlopbeállítást. A darabszám- és átlaglekérdezésekbe nem teszi bele a
+csak megjelenítéshez szükséges történeti SELECT-mezőket. Az aktív szűrőfeltételeket
+ezek is változatlanul kiértékelik: az átlag továbbra is a teljes szűrt halmazé.
+
+Az előző/aktuális beszerzési ár mellé a megfelelő pénznem is betöltődik akkor is,
+ha a külön pénznemoszlop rejtett. Ha csak a pénznemoszlop látható, a szükségtelen
+ármezőt nem kérjük le. A kisker előző árának tooltipjéhez szükséges párosítási és
+forrásszezon-adatok együtt töltődnek be az árral. A szűrés, rendezés, a kizárólag
+látható oszlopokat tartalmazó Excel-export és az oszlopok visszakapcsolása megmarad.
+A termékenkénti árkezelés továbbra is lekéri az ott bemutatott korábbi árakat.
+
+A helyi diagnosztikai próbában (400 modell, 100 sor/lap, aktuális és korábbi USD
+beszerzési árak) a modellkód szerinti szűrés SQL-ideje látható történeti oszlopokkal
+kb. 186 ms, azok elrejtésével kb. 10 ms volt. A teljes tesztművelet ideje kb.
+4,5 s-ról 2,2 s-ra csökkent; az oldal generálásának is van költsége. Ezek helyi
+SQLite/Livewire-tesztadatok, nem a teszttárhelyen mért válaszidők.
+
+Ellenőrzés: `PricingHistoricalColumnsTest`, `PreviousSeasonRetailPriceTest`,
+`PricingMultiplierAverageTest`, láthatóoszlop-export és inkrementális rács tesztek.
+Nincs migráció, üzleti adatváltozás, új jogosultság vagy külső függőség.
 
 Ellenőrzés: a teljes csomag 180/182 tesztje sikeres (1285 ellenőrzés).
 A két korábbi admin-resource darabszám-elvárás továbbra is hibás (30 helyett

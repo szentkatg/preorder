@@ -18,6 +18,30 @@ A termék Színek kapcsolt listáján a `data-product-colors-natural-scroll` jel
 
 ## Ellenőrzés
 
+### Pozíció megtartása a műveleti ablakok után
+
+A közös táblázatkezelő a Filament műveleti ablak megnyitásakor megjegyzi a mögöttes
+listák vízszintes és függőleges görgetését. Mentés, Mégsem, Escape vagy esemény nélküli
+(`closeQuietly`) bezárás után visszaállítja ezt, akkor is, ha a Livewire közben
+kicserélte a táblázat tartalomkonténerét. Azonosítás: Livewire-komponens és az azon
+belüli táblázat helye; a beállítás nem kerül adatbázisba, és oldalváltáskor törlődik.
+
+A fókusz visszaadása (különösen az előző szezon kézi párosításánál) önmagában
+jobbra görgetheti a listát. A javítás ezt a fókusz-/görgetési eseménynél korrigálja,
+és a rövid bezárási animáció/újrarajzolás végéig kezeli. Új felhasználói görgetés
+vagy más beavatkozás megszakítja a visszaállítást; nincs tartós görgetészárolás.
+A saját Műveletek menü fókuszváltásai `preventScroll` beállítást használnak.
+
+A `tests/Browser/admin-table-modal-position.mjs` valódi Edge-böngészős regressziós
+teszt: kézi párosítás jellegű ablak, mentés/tartalomcsere, Mégsem, csendes bezárás,
+bal szél, egymásba nyíló ablakok, új felhasználói görgetés és oldalváltás. A régi
+kód a `--baseline=bd45953` opcióval ellenőrizhető (a megadott Git-commit JS-ét tölti be); a reprodukált
+hibánál 420-ról 2285-re ugrott a lista. A próba helyi tesztadatokat használ, nem
+bejelentkezett alkalmazásműveletet, és nem ír üzleti adatbázisba.
+
+Futtatás: `node tests/Browser/admin-table-modal-position.mjs` (Playwright és Edge).
+Szükség esetén a `PREORDER_PLAYWRIGHT_MODULE` a Playwright modul elérési útja.
+
 - `tests/Browser/admin-table-scroll.mjs`: determinisztikus DOM-geometriás teszt a produkciós JS-en. Lapozó utáni hely, elférés, stabil magasság, kétirányú szinkron, rövid lista, átméretezés, Livewire-morph/újrarajzolás, több táblázat, eltávolítás, modális nézet és rejtett fülek. Ez nem valódi böngészős képernyőkép-ellenőrzés.
 - `tests/Browser/admin-table-scroll-fixture.html`: helyben megnyitható, fiktív adatos vizuális tesztlap, a valódi közös CSS/JS használatával. Az „Utolsó sor” és az „Elrendezés ellenőrzése” gombbal a lapozó/sáv helye ellenőrizhető. Rövid/hosszú lista, szűrőpanel és újrarajzolás külön kipróbálható. Nem kapcsolódik adatbázishoz.
 - Az admin jogosultsági és termékenkénti árkezelési regressziós tesztek ellenőrzik a közös assetek és az érintetlen modális elrendezés betöltését.

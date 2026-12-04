@@ -48,13 +48,42 @@ class PreviousSeasonRetailPriceService
 
     public function pairQuery(?int $seasonId): QueryBuilder
     {
+        [$season, $previous] = $this->seasonContext($seasonId);
+
+        return $this->pairQueryFor($season, $previous);
+    }
+
+    /** Resolve at most two same-type historical seasons, in two constant-size queries. */
+    private function seasonContext(?int $seasonId): array
+    {
         $season = $seasonId ? Season::find($seasonId) : null;
-        $previous = $this->previousSeason($season);
-        $current = DB::table('products as current_product')->whereColumn('current_product.id', 'pricing_calculation_rows.product_id');
-        if (! $previous) {
+        if (! preg_match('/^([WS])(\d{2})$/i', trim($season?->code ?? ''), $matches)) {
+            return [$season, null, null];
+        }
+        $codes = [];
+        foreach ([1, 2] as $offset) {
+            if ((int) $matches[2] >= $offset) {
+                $codes[$offset] = strtoupper($matches[1]).str_pad((string) ((int) $matches[2] - $offset), 2, '0', STR_PAD_LEFT);
+            }
+        }
+        $seasons = Season::query()->whereIn(DB::raw('UPPER(code)'), array_values($codes))->get()
+            ->keyBy(fn (Season $item): string => strtoupper($item->code));
+
+        return [$season, $seasons->get($codes[1] ?? ''), $seasons->get($codes[2] ?? '')];
+    }
+
+    private function currentProduct(): QueryBuilder
+    {
+        return DB::table('products as current_product')->whereColumn('current_product.id', 'pricing_calculation_rows.product_id');
+    }
+
+    private function pairQueryFor(?Season $season, ?Season $previous): QueryBuilder
+    {
+        $current = $this->currentProduct();
+        if (! $season || ! $previous) {
             return $current->selectRaw('NULL');
         }
-        $automatic = $this->automaticCandidates($season, $previous)->selectRaw('MIN(prior_product.id)')->havingRaw('COUNT(*) = 1');
+        $automatic = $this->automaticCandidates($season, $previous)->select('prior_match.product_id')->where('prior_match.candidate_count', 1);
         $manual = DB::table('products as manual_product')->select('manual_product.id')
             ->whereColumn('manual_product.id', 'current_product.previous_season_product_id')
             ->where('manual_product.season_id', $previous->id);
@@ -65,33 +94,84 @@ class PreviousSeasonRetailPriceService
 
     private function automaticCandidates(Season $season, Season $previous): QueryBuilder
     {
+        [$priorName, $priorBindings] = $this->normalizedName('prior_product', $previous);
+        [$currentName, $currentBindings] = $this->normalizedName('current_product', $season);
+        // Materialize the historical names by brand once, not a full normalized
+        // product scan for every current row. A group must be unambiguous.
+        $groups = DB::table('products as prior_product')->where('prior_product.season_id', $previous->id)
+            ->selectRaw('prior_product.brand_id, MIN(prior_product.id) AS product_id, COUNT(*) AS candidate_count, UPPER('.$priorName.') AS match_name', $priorBindings)
+            ->groupBy('prior_product.brand_id', 'match_name')->havingRaw("match_name <> ''");
+
+        return DB::query()->fromSub($groups, 'prior_match')
+            ->whereRaw('(prior_match.brand_id = current_product.brand_id OR (prior_match.brand_id IS NULL AND current_product.brand_id IS NULL))')
+            ->whereRaw('prior_match.match_name = UPPER('.$currentName.')', $currentBindings);
+    }
+
+    private function normalizedName(string $alias, Season $season): array
+    {
         // MySQL LENGTH counts UTF-8 bytes, not characters; SQLite LENGTH counts characters.
         $length = DB::connection()->getDriverName() === 'sqlite' ? 'LENGTH' : 'CHAR_LENGTH';
-        $normalize = static fn (string $alias): string => "CASE WHEN UPPER(SUBSTR(TRIM({$alias}.name_hu), -3)) = ? THEN TRIM(SUBSTR(TRIM({$alias}.name_hu), 1, {$length}(TRIM({$alias}.name_hu)) - 3)) ELSE TRIM({$alias}.name_hu) END";
+        $name = "TRIM({$alias}.name_hu)";
+        $code = strtoupper(trim($season->code));
+        $year = substr($code, -2);
+        $sql = "CASE WHEN UPPER(SUBSTR({$name}, -3)) = ? THEN TRIM(SUBSTR({$name}, 1, {$length}({$name}) - 3))
+            WHEN SUBSTR({$name}, -2) = ? THEN TRIM(SUBSTR({$name}, 1, {$length}({$name}) - 2)) ELSE {$name} END";
 
-        return DB::table('products as prior_product')->where('prior_product.season_id', $previous->id)
-            ->whereRaw('(prior_product.brand_id = current_product.brand_id OR (prior_product.brand_id IS NULL AND current_product.brand_id IS NULL))')
-            ->whereRaw('UPPER('.$normalize('prior_product').') = UPPER('.$normalize('current_product').')', [strtoupper($previous->code), strtoupper($season->code)])
-            ->whereRaw('('.$normalize('current_product').") <> ''", [strtoupper($season->code)]);
+        return [$sql, [$code, $year]];
     }
 
     public function matchCountQuery(?int $seasonId): QueryBuilder
     {
-        $season = $seasonId ? Season::find($seasonId) : null;
-        $previous = $this->previousSeason($season);
-        $query = DB::table('products as current_product')->whereColumn('current_product.id', 'pricing_calculation_rows.product_id');
+        [$season, $previous] = $this->seasonContext($seasonId);
 
-        return $previous ? $query->selectSub($this->automaticCandidates($season, $previous)->selectRaw('COUNT(*)'), 'candidate_count') : $query->selectRaw('0');
+        return $this->matchCountQueryFor($season, $previous);
+    }
+
+    private function matchCountQueryFor(?Season $season, ?Season $previous): QueryBuilder
+    {
+        $query = $this->currentProduct();
+        if (! $season || ! $previous) {
+            return $query->selectRaw('0');
+        }
+        $count = $this->automaticCandidates($season, $previous)->select('prior_match.candidate_count');
+
+        return $query->selectRaw('COALESCE(('.$count->toSql().'), 0)', $count->getBindings());
     }
 
     public function priceQuery(?int $seasonId): QueryBuilder
     {
-        $previous = $this->previousSeason($seasonId ? Season::find($seasonId) : null);
+        return $this->historicalPriceQuery(...$this->seasonContext($seasonId));
+    }
 
-        return DB::table('price_list_items as previous_price')->select('previous_price.net_price')
+    private function historicalPriceQuery(?Season $season, ?Season $previous, ?Season $older, bool $sourceCode = false): QueryBuilder
+    {
+        $primary = $this->priceForPair($this->pairQueryFor($season, $previous), $previous, $sourceCode);
+        if (! $season || ! $older) {
+            return $primary;
+        }
+        $olderCandidates = $this->automaticCandidates($season, $older)->select('prior_match.product_id')->where('prior_match.candidate_count', 1);
+        $olderPair = $this->currentProduct()->where('current_product.previous_season_match_override', false)
+            ->selectSub($olderCandidates, 'older_product_id');
+        if ($previous) {
+            // Ambiguity is a data issue, not permission to silently use an older
+            // season. Explicit manual/none choices likewise never fall back.
+            $primaryCount = $this->automaticCandidates($season, $previous)->select('prior_match.candidate_count');
+            $olderPair->whereRaw('COALESCE(('.$primaryCount->toSql().'), 0) <= 1', $primaryCount->getBindings());
+        }
+        $fallback = $this->priceForPair($olderPair, $older, $sourceCode);
+
+        return DB::query()->selectRaw('COALESCE(('.$primary->toSql().'), ('.$fallback->toSql().'))',
+            [...$primary->getBindings(), ...$fallback->getBindings()]);
+    }
+
+    private function priceForPair(QueryBuilder $pair, ?Season $previous, bool $sourceCode): QueryBuilder
+    {
+        $query = DB::table('price_list_items as previous_price')->whereNotNull('previous_price.net_price')
             ->where('previous_price.season_id', $previous?->id ?? 0)
             ->whereColumn('previous_price.price_list_id', 'pricing_calculation_rows.price_list_id')
-            ->where('previous_price.product_id', $this->pairQuery($seasonId))->limit(1);
+            ->where('previous_price.product_id', $pair)->limit(1);
+
+        return $sourceCode ? $query->selectRaw('?', [$previous?->code]) : $query->select('previous_price.net_price');
     }
 
     public function addColumns(Builder $query, ?int $seasonId): Builder
@@ -100,8 +180,12 @@ class PreviousSeasonRetailPriceService
             $query->select('pricing_calculation_rows.*');
         }
 
-        return $query->selectSub($this->priceQuery($seasonId), 'previous_season_price')
-            ->selectSub($this->pairQuery($seasonId), 'matched_previous_product_id')
-            ->selectSub($this->matchCountQuery($seasonId), 'previous_season_match_count');
+        [$season, $previous, $older] = $this->seasonContext($seasonId);
+
+        return $query->selectSub($this->historicalPriceQuery($season, $previous, $older), 'previous_season_price')
+            ->selectSub($this->historicalPriceQuery($season, $previous, $older, sourceCode: true), 'previous_season_price_season_code')
+            ->selectSub($this->pairQueryFor($season, $previous), 'matched_previous_product_id')
+            ->selectSub($this->matchCountQueryFor($season, $previous), 'previous_season_match_count')
+            ->selectSub($this->matchCountQueryFor($season, $older), 'previous_season_fallback_match_count');
     }
 }

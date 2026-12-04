@@ -7,10 +7,10 @@ use App\Filament\Support\Concerns\HasPricingProjectContext;
 use App\Filament\Support\Concerns\HasPricingTablePreferences;
 use App\Filament\Support\Concerns\HasProductPricingEditor;
 use App\Filament\Support\PricingGrid;
+use App\Filament\Support\PricingHistoricalColumns;
 use App\Models\PriceList;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\PricingOverviewQuery;
-use App\Services\Pricing\RetailSeasonPurchasePriceComparison;
 use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Filament\Pages\Page;
 use Filament\Tables\Columns\TextColumn;
@@ -19,6 +19,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -112,8 +113,7 @@ class PricingProductOverview extends Page implements HasTable
         $query = $this->scopePricingProjectContext(PricingCalculationRow::query()->where('price_type', 'cost')->where('price_list_key', 0)
             ->whereHas('product', fn ($q) => $q->where('active', true))->with(['product.itemMainGroup', 'product.brand', 'color', 'supplier', 'purchaseCurrency', 'pricingProject']))
             ->select('pricing_calculation_rows.*');
-        app(RetailSeasonPurchasePriceComparison::class)->addColumns($query, $this->pricingSelectedProject?->season_id,
-            fields: ['previous_season_purchase_price', 'previous_season_purchase_currency']);
+        $table->modifyQueryUsing(fn (Builder $query): Builder => PricingHistoricalColumns::configure($query, $this, purchasePrices: true));
         $columns = [TextColumn::make('product.model_code')->label('Modell kód'), TextColumn::make('product.name_hu')->label('Modell név'),
             TextColumn::make('product.exclusivity')->label('Exkluzivitás'),
             TextColumn::make('product.itemMainGroup.name')->label('Főcsoport'), TextColumn::make('product.catalog_group_name_hu')->label('Katalóguscsoport'),

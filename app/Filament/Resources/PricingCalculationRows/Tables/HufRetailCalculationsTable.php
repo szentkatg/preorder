@@ -37,9 +37,11 @@ class HufRetailCalculationsTable
                 ->tooltip(fn (PricingCalculationRow $record): string => match (true) {
                     (bool) $record->product?->previous_season_match_override && ! $record->product?->previous_season_product_id => 'Kézzel megjelölve: nincs előző szezonbeli pár.',
                     ! $record->product?->previous_season_match_override && $record->previous_season_match_count > 1 => 'Több névegyezés az előző szezonban ('.$record->previous_season_match_count.'). Válassz kézi párosítást.',
-                    ! $record->matched_previous_product_id => 'Nincs egyértelmű termékpár az előző azonos típusú szezonban.',
-                    $record->previous_season_price === null => 'A termékpár megvan, de az azonos árlistában nincs előző szezonbeli árlistatétel.',
-                    default => ($record->product?->previous_season_match_override ? 'Kézi' : 'Automatikus').' párosítás. Az azonos árlista előző szezonbeli aktuális ára.',
+                    $record->previous_season_price !== null => ($record->product?->previous_season_match_override ? 'Kézi' : 'Automatikus')
+                        .' párosítás. Forrás: '.$record->previous_season_price_season_code.' szezon, az azonos árlista mentett aktuális ára.',
+                    ! $record->product?->previous_season_match_override && $record->previous_season_fallback_match_count > 1 => 'A tartalékként vizsgált korábbi szezonban több névegyezés van. Nem választunk önkényesen terméket.',
+                    ! $record->matched_previous_product_id => 'Nincs egyértelmű, árral rendelkező termékpár az előző két azonos típusú szezonban.',
+                    default => 'A termékpár megvan, de az azonos árlistában nincs megfelelő korábbi árlistatétel.',
                 }),
             TextColumn::make('supplier.erp_partner_code')->label('Beszállító kód')
                 ->toggleable(isToggledHiddenByDefault: true),

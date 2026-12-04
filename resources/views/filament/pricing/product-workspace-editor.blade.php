@@ -66,7 +66,11 @@
                     <tbody>
                         @foreach ($page->pricingEditorPreview['prices'] ?? [] as $price)
                             <tr wire:key="preview-{{ $price['key'] }}"><th scope="row">{{ $price['list'] }} ({{ $price['currency'] }})</th><td>{{ $price['color'] }}</td>
-                                <td>{{ isset($price['previous_season_price']) ? number_format((float) $price['previous_season_price'], 2, ',', ' ') : '—' }}</td>
+                                <td>{{ isset($price['previous_season_price']) ? number_format((float) $price['previous_season_price'], 2, ',', ' ') : '—' }}
+                                    @if (isset($price['previous_season_price']) && filled($price['previous_season_price_season_code'] ?? null))
+                                        <small>({{ $price['previous_season_price_season_code'] }})</small>
+                                    @endif
+                                </td>
                                 <td>{{ isset($page->pricingEditorSettings['original_prices'][$price['key']]) ? number_format((float) $page->pricingEditorSettings['original_prices'][$price['key']], 2, ',', ' ') : '—' }}</td>
                                 <td>{{ number_format((float) $price['calculated'], 2, ',', ' ') }}</td>
                                 <td><input aria-label="{{ $price['list'] }} {{ $price['color'] }} manuális ár" type="text" inputmode="decimal" x-on:keydown.enter.prevent.stop

@@ -20,7 +20,7 @@ class PairPreviousSeasonProductAction
         return Action::make('pairPreviousSeasonProduct')->label('Előző szezon párosítása')->icon('heroicon-o-link')
             ->iconButton()->tooltip('Előző szezon párosítása')
             ->modalHeading('Termék párosítása az előző szezonhoz')
-            ->modalDescription('A párosítás a termék összes kisker árlistájára érvényes. Automatikus módban az azonos márkához tartozó, szezonvégződés nélkül azonos nevű, egyértelmű találatot használjuk.')
+            ->modalDescription('A párosítás minden kisker árlistára érvényes. Automatikusan a szezonjelölés vagy évszám nélküli, azonos márkájú névegyezést keressük. Ár hiányában még egy korábbi azonos típusú szezonra is visszanézünk; a kézi beállítás elsőbbséget élvez.')
             ->visible(fn (PricingCalculationRow $record): bool => Gate::allows('update', $record) && Gate::allows('update', $record->product))
             ->authorize(fn (PricingCalculationRow $record, $livewire): bool => $livewire->pricingWorkspaceIsEditable()
                 && Gate::allows('update', $record) && Gate::allows('update', $record->product))

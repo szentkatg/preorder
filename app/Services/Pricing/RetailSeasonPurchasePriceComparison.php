@@ -30,16 +30,22 @@ class RetailSeasonPurchasePriceComparison
     /** @param array<string>|null $fields */
     public function addColumns(Builder $query, ?int $seasonId, ?array $fields = null): Builder
     {
-        if ($query->getQuery()->columns === null) {
-            $query->select('pricing_calculation_rows.*');
+        $fields ??= array_keys(self::FIELDS);
+        if ($fields === []) {
+            return $query;
         }
-        $current = $this->currentOffer();
-        $previous = $this->previousOffer($seasonId);
-        foreach ($fields ?? array_keys(self::FIELDS) as $field) {
+        foreach ($fields as $field) {
             if (! isset(self::FIELDS[$field])) {
                 throw new DomainException('Ismeretlen beszerzésiár-összehasonlító oszlop.');
             }
-            $offer = str_starts_with($field, 'current_') ? $current : $previous;
+        }
+        if ($query->getQuery()->columns === null) {
+            $query->select('pricing_calculation_rows.*');
+        }
+        $offers = [];
+        foreach ($fields as $field) {
+            $kind = str_starts_with($field, 'current_') ? 'current' : 'previous';
+            $offer = $offers[$kind] ??= $kind === 'current' ? $this->currentOffer() : $this->previousOffer($seasonId);
             $query->selectSub((clone $offer)->select(self::FIELDS[$field]), $field);
         }
 

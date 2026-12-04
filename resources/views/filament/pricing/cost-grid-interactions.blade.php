@@ -176,7 +176,7 @@
     function closeMenu(focus = false) {
         menu?.remove(); menu = null;
         menuTrigger?.setAttribute('aria-expanded', 'false');
-        if (focus && menuTrigger?.isConnected) menuTrigger.focus();
+        if (focus && menuTrigger?.isConnected) menuTrigger.focus({ preventScroll: true });
         menuTrigger = null;
     }
     document.addEventListener('click', event => {
@@ -216,7 +216,7 @@
             const buttons = Array.from(menu.querySelectorAll('[role="menuitem"]'));
             const index = buttons.indexOf(document.activeElement);
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus();
+                event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus({ preventScroll: true });
             } else if (event.key === 'Escape') { event.preventDefault(); closeMenu(true); }
             else if (event.key === 'Tab') closeMenu();
         });
@@ -224,7 +224,7 @@
         const rect = trigger.getBoundingClientRect();
         menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
         menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
-        menu.querySelector('[role="menuitem"]')?.focus();
+        menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
     });
     window.addEventListener('resize', () => closeMenu());
     document.addEventListener('scroll', () => closeMenu(), true);

@@ -301,6 +301,7 @@ class ProductPricingService
             return ['key' => $row->price_list_id.'_'.$row->color_key, 'list' => $row->priceList->code, 'currency' => $row->priceList->currency?->code,
                 'color' => $row->color?->name_hu ?? 'Modell', 'calculated' => $row->calculated_price, 'final' => $row->final_price,
                 'manual' => $row->manual_price, 'status' => $row->status, 'previous_season_price' => $row->previous_season_price,
+                'previous_season_price_season_code' => $row->previous_season_price_season_code,
                 'expected_retail_multiplier' => $expectedRetailMultiplier,
                 'cost_multiplier' => (float) $cost?->final_price > 0 && (float) $rate > 0 ? $final * (float) $rate / (float) $cost->final_price : null,
                 'retail_multiplier' => $row->price_type !== 'retail' && $retail && $final > 0 ? (float) $retail->final_price / $final : null,

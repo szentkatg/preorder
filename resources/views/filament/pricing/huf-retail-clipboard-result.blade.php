@@ -1,8 +1,8 @@
-<div data-huf-retail-clipboard-result style="display:grid;gap:1rem">
+<div data-retail-clipboard-result @if (($result['currency'] ?? 'HUF') === 'HUF') data-huf-retail-clipboard-result @endif style="display:grid;gap:1rem">
     @if ($result['expired'] ?? false)
         <p role="alert">A részletes eredménylista ideiglenes tárolása lejárt. A már elmentett manuális árak ettől nem változtak.</p>
     @endif
-    <p><strong>{{ $result['project'] ?? '' }} — {{ $result['price_list'] ?? '' }}</strong></p>
+    <p><strong>{{ $result['project'] ?? '' }} — {{ $result['price_list'] ?? '' }} ({{ $result['currency'] ?? 'HUF' }})</strong></p>
     <p>
         Betöltve: <strong>{{ $result['updated_models'] ?? 0 }} modell / {{ $result['updated_rows'] ?? 0 }} ársor</strong>.
         Kalkulált árral egyező, teljesen kihagyott modell: <strong>{{ $result['equal'] ?? 0 }}</strong>.
@@ -15,7 +15,7 @@
         <table style="width:100%;border-collapse:collapse;text-align:left">
             <thead style="position:sticky;top:0;background:var(--gray-100,#f3f4f6);color:#111827">
                 <tr>
-                    @foreach (['Vágólapsor', 'Beillesztett modellkód', 'Tisztított modellkód', 'Beillesztett ár', 'Kalkulált ár (HUF)', 'Eredmény'] as $heading)
+                    @foreach (['Vágólapsor', 'Beillesztett modellkód', 'Tisztított modellkód', 'Beillesztett ár', 'Kalkulált ár ('.($result['currency'] ?? 'HUF').')', 'Eredmény'] as $heading)
                         <th style="border:1px solid #6b7280;padding:.35rem .5rem">{{ $heading }}</th>
                     @endforeach
                 </tr>
