@@ -243,7 +243,7 @@ class OutletCalculationTest extends TestCase
         $this->assertCount(0, $wholesale->instance()->outletPriceLists);
     }
 
-    public function test_czk_outlet_uses_czk_retail_and_only_appears_on_czk_tab(): void
+    private function createCzechOutlet(): array
     {
         $czk = Currency::create(['code' => 'CZK', 'name' => 'Korona', 'active' => true]);
         ExchangeRate::create(['season_id' => $this->project->season_id, 'currency_id' => $czk->id, 'rate_to_huf' => 16, 'active' => true]);
@@ -257,18 +257,102 @@ class OutletCalculationTest extends TestCase
         }
         app(ForeignRetailCalculationService::class)->recalculate($this->project, $this->retail, $retail);
         $this->assertSame(1, app(OutletCalculationService::class)->recalculate($this->project, 'CZK')['created']);
+
+        return [$retail, $outlet];
+    }
+
+    public function test_czk_outlet_uses_czk_retail_and_only_appears_on_czk_tab(): void
+    {
+        [, $outlet] = $this->createCzechOutlet();
         $row = PricingCalculationRow::where('price_list_id', $outlet->id)->firstOrFail();
         $this->assertSame('136.0000', $row->base_price);
         $this->assertSame('95.0000', $row->final_price);
-        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectRetailCurrency', 'CZK')->assertSuccessful();
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->assertActionHidden('calculateOutlet')
+            ->call('selectRetailCurrency', 'CZK')->assertSuccessful()->assertActionVisible('calculateOutlet');
         $this->assertSame([$outlet->id], $page->instance()->outletPriceLists->modelKeys());
         $this->assertArrayHasKey('outlet_'.$outlet->id.'_final_price', $page->instance()->getTable()->getColumns());
         $column = 'outlet_'.$outlet->id.'_final_price';
-        $page->call('savePricingDecimalPlaces', [$column => 2])->call('selectRetailCurrency', 'EUR')
-            ->call('savePricingDecimalPlaces', ['final_price' => 1])->call('selectRetailCurrency', 'CZK');
+        $this->assertArrayHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+        $page->assertSee('OUTLET_CZK – Végleges');
+        $this->assertArrayNotHasKey('outlet_'.$this->outlet->id.'_final_price', $page->instance()->getTable()->getColumns());
+        $page->call('savePricingDecimalPlaces', [$column => 2]);
+        foreach (['EUR', 'PLN', 'RON'] as $currency) {
+            $page->call('selectRetailCurrency', $currency)->assertSuccessful()->assertActionHidden('calculateOutlet');
+            $this->assertCount(0, $page->instance()->outletPriceLists);
+            $this->assertArrayNotHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+        }
+        $page->call('savePricingDecimalPlaces', ['final_price' => 1])->call('selectRetailCurrency', 'CZK');
         $this->assertSame(2, $page->instance()->pricingDecimalPlacesFor($column));
         $reopened = Livewire::test(PricingForeignRetailCalculations::class);
         $this->assertSame(2, $reopened->instance()->pricingDecimalPlacesFor($column));
+        $this->assertArrayHasKey($column, $reopened->instance()->getTable()->getVisibleColumns());
+        $reopened->assertSee('OUTLET_CZK – Végleges')->assertActionVisible('calculateOutlet');
+    }
+
+    public function test_czk_outlet_columns_preserve_custom_column_layout_on_reload(): void
+    {
+        [, $outlet] = $this->createCzechOutlet();
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectRetailCurrency', 'CZK');
+        $hiddenColumn = 'outlet_'.$outlet->id.'_calculated_price';
+        $finalColumn = 'outlet_'.$outlet->id.'_final_price';
+        $columns = array_reverse($page->instance()->tableColumns);
+        foreach ($columns as &$column) {
+            if ($column['name'] === $hiddenColumn) {
+                $column['isToggled'] = false;
+            }
+        }
+        unset($column);
+        $page->call('applyTableColumnManager', $columns, true)->assertHasNoErrors();
+        $reopened = Livewire::test(PricingForeignRetailCalculations::class)->assertSuccessful();
+        $visible = $reopened->instance()->getTable()->getVisibleColumns();
+        $this->assertArrayNotHasKey($hiddenColumn, $visible);
+        $this->assertArrayHasKey($finalColumn, $visible);
+        $this->assertSame(array_column($columns, 'name'), array_column($reopened->instance()->tableColumns, 'name'));
+        $this->assertSame('Kalkulált kisker CZK', $visible['calculated_price']->getLabel());
+    }
+
+    public function test_czk_outlet_columns_follow_project_selection_without_reloading_the_page(): void
+    {
+        [, $outlet] = $this->createCzechOutlet();
+        $other = PricingProject::create(['season_id' => $this->project->season_id, 'name' => 'Másik projekt', 'status' => 'active', 'active' => true]);
+        $column = 'outlet_'.$outlet->id.'_final_price';
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectRetailCurrency', 'CZK');
+        $this->assertArrayNotHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+        $page->assertActionHidden('calculateOutlet');
+        $page->call('selectPricingProject', $this->project->id)->assertSuccessful()->assertActionVisible('calculateOutlet');
+        $this->assertArrayHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+        $page->call('selectPricingProject', $other->id)->assertSuccessful()->assertActionHidden('calculateOutlet');
+        $this->assertArrayNotHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+        $page->call('selectPricingProject', $this->project->id)->assertSuccessful();
+        $this->assertArrayHasKey($column, $page->instance()->getTable()->getVisibleColumns());
+    }
+
+    public function test_czk_outlet_supports_recalculation_manual_edit_approval_search_and_numeric_export(): void
+    {
+        [$retail, $outlet] = $this->createCzechOutlet();
+        $this->calculate();
+        $hufOutletPrice = $this->row()->final_price;
+        $source = PricingCalculationRow::where('price_list_id', $retail->id)->firstOrFail();
+        $row = PricingCalculationRow::where('price_list_id', $outlet->id)->firstOrFail();
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectRetailCurrency', 'CZK');
+        $page->callAction('calculateOutlet')->assertHasNoErrors();
+        foreach (['discount_percent', 'actual_discount', 'calculated_price', 'manual_price', 'final_price', 'requires_review', 'status'] as $field) {
+            $this->assertArrayHasKey('outlet_'.$outlet->id.'_'.$field, $page->instance()->getTable()->getVisibleColumns());
+        }
+        $page->call('setOutletManualPrice', $source->id, $outlet->id, '90,5')->assertHasNoErrors();
+        $this->assertSame('90.5000', $row->refresh()->manual_price);
+        $this->assertSame('90.5000', $row->final_price);
+        $page->callAction('pricingOutletApprove', ['approval_status' => 'approved'], ['record_id' => $source->id])->assertHasNoErrors();
+        $this->assertSame('modified_approved', $row->refresh()->status);
+        $page->callTableBulkAction('approveAllPricesBulk', [$source], ['approval_status' => 'approved'])->assertHasNoErrors();
+        $this->assertSame('approved', $source->refresh()->status);
+        $column = 'outlet_'.$outlet->id.'_final_price';
+        $page->sortTable($column)->searchTableColumns([$column => '90,5'])->assertCanSeeTableRecords([$source]);
+        $export = new AdminTableExport($page->instance()->getFilteredTableQuery(), [$page->instance()->getTable()->getColumn($column)]);
+        $this->assertSame([90.5], $export->map($source->unsetRelation('outletRows')));
+        $page->searchTableColumns([$column => '9999'])->assertCanNotSeeTableRecords([$source]);
+        $this->assertSame($hufOutletPrice, $this->row()->final_price);
+        $this->assertDatabaseCount('price_list_items', 0);
     }
 
     public function test_unconfigured_currency_and_closed_project_cannot_be_calculated(): void

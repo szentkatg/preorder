@@ -19,6 +19,7 @@ class WholesaleCalculationsTable
             $shared['pricingProject.name'], $shared['priceList.code'], $shared['product.catalog_group_name_hu'],
             $shared['product.itemMainGroup.name'], $shared['product.model_code'], $shared['product.name_hu'], $shared['product.exclusivity'], $shared['color.name_hu'],
             $shared['supplier.erp_partner_code'], $shared['supplier.name'],
+            $shared['previous_season_price']->label('Előző szezon nagyker '.$currency),
             TextColumn::make('sourceRetailRow.priceList.code')->label('Forrás kisker árlista')->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('base_price')->label('Bruttó kisker '.$currency)->numeric()
                 ->formatStateUsing(fn ($state, $livewire) => $livewire->formatPricingDecimal($state, 'base_price')),

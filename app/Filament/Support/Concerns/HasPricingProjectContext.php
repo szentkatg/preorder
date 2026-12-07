@@ -151,6 +151,7 @@ trait HasPricingProjectContext
         $this->tableFilters = [];
         $this->tableColumnSearches = [];
         $this->tableSearch = '';
+        $this->cachedDefaultTableColumnState = null;
         $this->resetTable();
     }
 }

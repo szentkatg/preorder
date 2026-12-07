@@ -1,4 +1,5 @@
 <x-filament-panels::page>
+    @php($multipleProjects = method_exists($this, 'supportsMultiplePricingProjects') && $this->supportsMultiplePricingProjects())
     <div class="space-y-4">
         @if (method_exists($this, 'selectWholesaleCurrency'))
             <div class="pricing-project-selection" role="group" aria-label="Nagyker árak pénzneme">
@@ -23,6 +24,9 @@
             </div>
         @endif
         <div class="pricing-project-selection">
+            @if ($multipleProjects)
+                <div style="min-width:min(28rem,100%);flex:1" data-overview-project-selector>{{ $this->overviewProjectSelector }}</div>
+            @else
             <label>
                 <span>Árprojekt</span>
                 <select wire:change="selectPricingProject($event.target.value)" wire:loading.attr="disabled">
@@ -35,6 +39,7 @@
                     @endforeach
                 </select>
             </label>
+            @endif
             <label class="pricing-archive-toggle">
                 <input type="checkbox" @checked($this->pricingArchive)
                     wire:change="setPricingArchive($event.target.checked)" wire:loading.attr="disabled">
@@ -42,8 +47,8 @@
             </label>
             @if ($this->pricingArchive)
                 <span>Lezárt árprojektek — csak olvasható, exportálható nézet.</span>
-            @elseif (! $this->pricingSelectedProject)
-                <span>Válassz egy nem lezárt árprojektet. Kiválasztás nélkül nem töltünk be tételeket.</span>
+            @elseif ($multipleProjects ? $this->overviewProjectIds === [] : ! $this->pricingSelectedProject)
+                <span>Válassz {{ $multipleProjects ? 'egy vagy több nem lezárt árprojektet' : 'egy nem lezárt árprojektet' }}. Kiválasztás nélkül nem töltünk be tételeket.</span>
             @endif
         </div>
         <div class="rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-600 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300">

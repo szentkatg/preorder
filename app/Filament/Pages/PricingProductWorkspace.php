@@ -30,7 +30,9 @@ class PricingProductWorkspace extends PricingProductOverview
         $project = PricingProject::findOrFail((int) $projectId);
         $this->pricingArchive = $project->status === PricingProject::STATUS_CLOSED;
         $this->pricingProjectId = $project->id;
+        $this->overviewProjectIds = $this->overviewProjectSelection = [(int) $project->id];
         unset($this->pricingSelectedProject, $this->pricingProjectOptions);
+        unset($this->overviewLists, $this->overviewPriceDefinitions, $this->overviewSeasonContexts);
         abort_unless($this->canEditProductPricing(), 403);
         $cost = $this->scopePricingProjectContext(PricingCalculationRow::query())->where('price_type', 'cost')
             ->where('product_id', (int) $productId)

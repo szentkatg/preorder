@@ -92,7 +92,7 @@ trait HasRetailClipboardImport
                 Textarea::make('clipboard_data')->label('Modellkód és manuális ár')->required()->rows(10)
                     ->maxLength(RetailClipboardImportService::MAX_LENGTH)
                     ->placeholder($foreign ? "Modellkód\tÁr\nB10024-W27\t29,95\nB03028 W27\t34.95" : "Modellkód\tÁr\nB10024-W27\t12 990\nB03028 W27\t14990,50")
-                    ->helperText('Legfeljebb 2000 adatsor; a fejléc nem kötelező. A modellkódból eltávolítjuk a szóközöket és kötőjeleket. A kalkulált árral egyező sor kimarad (a korábbi manuális ár sem törlődik). Az eltérő ár felülírja a manuális árat, de nem hagyjuk jóvá automatikusan. A függő árakat felülvizsgálatra jelöljük; a publikált árak nem változnak.'),
+                    ->helperText('Legfeljebb 2000 adatsor; a fejléc nem kötelező. A modellkódból eltávolítjuk a szóközöket és kötőjeleket. Ha a beillesztett ár a kalkulált és a végleges árral is egyezik, a sor kimarad. Ha csak a kalkulálttal egyezik, a régi kézi/megtartott árat töröljük, így a kalkulált lesz a végleges, üres manuális mezővel. Egyébként felülírjuk a manuális árat. A módosított sorok új jóváhagyást igényelnek. A függő árakat felülvizsgálatra jelöljük; a publikált árak nem változnak.'),
             ])
             ->action(function (array $data, Action $action) use ($foreign, $prefix): void {
                 abort_unless($this->canImportRetailClipboard($foreign), 403);

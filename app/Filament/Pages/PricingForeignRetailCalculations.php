@@ -3,7 +3,6 @@
 namespace App\Filament\Pages;
 
 use App\Filament\Support\Actions\CalculateForeignRetailAction;
-use App\Filament\Support\AdminResourceTable;
 use App\Models\AdminUiPreference;
 use App\Models\PricingCalculationRow;
 use App\Services\Pricing\ForeignRetailCalculator;
@@ -27,18 +26,14 @@ class PricingForeignRetailCalculations extends PricingHufRetailCalculations
 
     public function mount(): void
     {
-        parent::mount();
-        $initialCurrency = $this->retailCurrency;
+        abort_unless(static::canAccess(), 403);
         $saved = AdminUiPreference::query()->where('user_id', auth()->id())
             ->where('preference_key', 'pricing_foreign_retail_currency')->first()?->value;
         if (in_array($saved['code'] ?? null, ForeignRetailCalculator::CURRENCIES, true)) {
             $this->retailCurrency = $saved['code'];
         }
-        unset($this->outletPriceLists);
-        if ($this->retailCurrency !== $initialCurrency) {
-            $this->pricingDecimalPlaces = $this->loadPricingDecimalPlaces();
-            AdminResourceTable::refreshPreservingState($this);
-        }
+        // Load decimals and outlet columns for the restored currency, not default EUR.
+        parent::mount();
     }
 
     public function selectRetailCurrency(string $code): void

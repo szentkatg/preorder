@@ -8,6 +8,7 @@ use App\Models\Currency;
 use App\Models\ExchangeRate;
 use App\Models\ItemMainGroup;
 use App\Models\PriceList;
+use App\Models\PriceListItem;
 use App\Models\PricingCalculationRow;
 use App\Models\PricingParameter;
 use App\Models\PricingProject;
@@ -139,16 +140,132 @@ class ForeignRetailClipboardImportTest extends TestCase
         $this->assertDatabaseCount('price_list_items', 0);
     }
 
-    public function test_equal_and_unchanged_prices_preserve_existing_manual_price_and_approval(): void
+    public function test_equal_final_and_calculated_or_unchanged_manual_prices_preserve_approvals(): void
     {
         $review = app(RetailPriceReviewService::class);
-        $review->setManualPrice($this->row(), '29.95');
         $review->approveCurrentPrice($this->row());
         $before = $this->row()->getAttributes();
         $this->assertSame('equal', $this->import("B10024W27\t".$this->row()->calculated_price)['entries'][0]['status']);
         $this->assertSame($before, $this->row()->getAttributes());
+        $review->setManualPrice($this->row(), '29.95');
+        $review->approveCurrentPrice($this->row());
+        $before = $this->row()->getAttributes();
         $this->assertSame('unchanged', $this->import("B10024W27\t29,95")['entries'][0]['status']);
         $this->assertSame($before, $this->row()->getAttributes());
+    }
+
+    #[DataProvider('currencies')]
+    public function test_each_currency_restores_calculated_price_without_approval_or_publishing(string $currency, string $price): void
+    {
+        $list = $currency === 'EUR' ? $this->list : $this->makeList($currency);
+        $review = app(RetailPriceReviewService::class);
+        $row = $this->row($list);
+        $review->setManualPrice($row, '29.95');
+        $review->approveCurrentPrice($row);
+        $row->refresh()->update(['manual_price' => null, 'retained_price' => 29.95, 'requires_review' => true]);
+        $published = PriceListItem::create(['price_list_id' => $list->id, 'product_id' => $this->product->id,
+            'season_id' => $this->project->season_id, 'net_price' => 29.95]);
+        $publishedBefore = $published->fresh()->getAttributes();
+        $dependent = PricingCalculationRow::create(['pricing_project_id' => $this->project->id, 'product_id' => $this->product->id,
+            'price_list_id' => $list->id, 'price_type' => 'wholesale', 'currency_id' => $list->currency_id,
+            'source_retail_row_id' => $row->id, 'calculated_price' => 15, 'requires_review' => false]);
+        $result = $this->import("B10024W27\t".$row->calculated_price, $list);
+        $this->assertSame(1, $result['updated_rows']);
+        $this->assertSame(1, $result['restored_rows']);
+        $this->assertSame(0, $result['equal']);
+        $row->refresh();
+        $this->assertSame($row->calculated_price, $row->final_price);
+        $this->assertNull($row->manual_price);
+        $this->assertNull($row->retained_price);
+        $this->assertSame('calculated', $row->status);
+        $this->assertNull($row->approved_by);
+        $this->assertNull($row->approved_at);
+        $this->assertArrayNotHasKey('approval', $row->calculation_snapshot);
+        $this->assertTrue($dependent->fresh()->requires_review);
+        $this->assertSame($publishedBefore, $published->fresh()->getAttributes());
+        $this->assertNull($this->row($this->hufList)->manual_price);
+    }
+
+    public function test_pln_269_99_replaces_retained_299_99_without_setting_manual_price(): void
+    {
+        $review = app(RetailPriceReviewService::class);
+        $review->setManualPrice($this->row($this->hufList), '21990');
+        $list = $this->makeList('PLN');
+        ExchangeRate::where('currency_id', $list->currency_id)->update(['rate_to_huf' => 84]);
+        PricingParameter::where('price_list_id', $list->id)->update(['value' => 1.13]);
+        PricingRoundingRule::where('price_list_id', $list->id)->update(['round_to' => 10, 'adjustment' => -0.01]);
+        app(ForeignRetailCalculationService::class)->recalculate($this->project, $this->hufList, $list);
+        $row = $this->row($list);
+        $this->assertSame('299.9900', $row->calculated_price);
+        $review->approveCurrentPrice($row);
+        $review->setManualPrice($this->row($this->hufList), '19990');
+        app(ForeignRetailCalculationService::class)->recalculate($this->project, $this->hufList, $list);
+        $row->refresh();
+        $this->assertSame('269.9900', $row->calculated_price);
+        $this->assertSame('299.9900', $row->retained_price);
+        $this->assertSame('299.9900', $row->final_price);
+        $this->assertNull($row->manual_price);
+        $result = $this->import("B10024W27\t269,99", $list);
+        $this->assertSame(1, $result['restored_rows']);
+        $row->refresh();
+        $this->assertSame('269.9900', $row->final_price);
+        $this->assertNull($row->manual_price);
+        $this->assertNull($row->retained_price);
+        $this->assertSame('calculated', $row->status);
+        $this->assertNull($row->approved_by);
+    }
+
+    public function test_stale_calculation_cannot_clear_a_retained_price(): void
+    {
+        $review = app(RetailPriceReviewService::class);
+        $review->setManualPrice($this->row(), '29.95');
+        $review->approveCurrentPrice($this->row());
+        $row = $this->row();
+        $row->update(['manual_price' => null, 'retained_price' => 29.95]);
+        $before = $row->fresh()->getAttributes();
+        ExchangeRate::where('currency_id', $this->list->currency_id)->update(['rate_to_huf' => 300]);
+        $result = $this->import("B10024W27\t".$row->calculated_price);
+        $this->assertSame(1, $result['errors']);
+        $this->assertSame(0, $result['updated_rows']);
+        $this->assertSame(0, $result['restored_rows']);
+        $this->assertSame($before, $row->fresh()->getAttributes());
+    }
+
+    public function test_model_rollback_also_restores_cleared_override_and_dependent_review_flags(): void
+    {
+        $row = $this->row();
+        $row->update(['retained_price' => 29.95]);
+        $before = $row->fresh()->getAttributes();
+        $color = Color::create(['product_id' => $this->product->id, 'code' => 'BK', 'name_hu' => 'BLACK', 'active' => true]);
+        $colorRow = $row->replicate();
+        $colorRow->color_id = $color->id;
+        $colorRow->save(); // Its HUF source is model-level, so this color must be rejected.
+        $dependent = PricingCalculationRow::create(['pricing_project_id' => $this->project->id, 'product_id' => $this->product->id,
+            'price_list_id' => $this->list->id, 'price_type' => 'outlet', 'currency_id' => $this->list->currency_id,
+            'source_retail_row_id' => $row->id, 'calculated_price' => 15, 'requires_review' => false]);
+        $result = $this->import("B10024W27\t".$row->calculated_price);
+        $this->assertSame(1, $result['errors']);
+        $this->assertSame(0, $result['updated_rows']);
+        $this->assertSame(0, $result['restored_rows']);
+        $this->assertSame(0, $result['entries'][0]['restored_rows']);
+        $this->assertSame($before, $row->fresh()->getAttributes());
+        $this->assertFalse($dependent->fresh()->requires_review);
+    }
+
+    public function test_restored_row_updates_the_report_and_average_without_resetting_table_state(): void
+    {
+        $this->row()->update(['retained_price' => 29.95]);
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->searchTable('B10024W27')->sortTable('final_price', 'desc');
+        $page->callAction('importForeignRetailClipboard', ['price_list_id' => $this->list->id,
+            'clipboard_data' => "B10024W27\t".$this->row()->calculated_price])->assertHasNoErrors()
+            ->assertActionMounted('foreignRetailClipboardResult')->assertSet('tableSearch', 'B10024W27')->assertSet('tableSort', 'final_price:desc');
+        $result = $page->get('foreignRetailClipboardResult');
+        $this->assertSame(1, $result['restored_rows']);
+        $this->assertSame(1, $result['updated_rows']);
+        $this->assertArrayNotHasKey('entries', $result);
+        $this->assertStringContainsString('Kalkulált árra visszaállítva: 1 ársor', $page->effects['partials']['action-modals'] ?? '');
+        $this->assertEqualsWithDelta((float) $this->row()->calculated_price * 400 / 460, $page->instance()->averageCostBasedMultiplier, 0.000001);
+        $this->assertNull($this->row()->manual_price);
     }
 
     public function test_wrong_currency_header_rejects_batch_and_wrong_suffix_or_duplicate_code_is_reported(): void

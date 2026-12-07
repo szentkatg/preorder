@@ -18,16 +18,19 @@ class PricingHistoricalColumns
     ];
 
     /** Add projections only when real records are requested, never for counts/averages. */
-    public static function configure(Builder $query, HasTable $livewire, bool $retailPrice = false, bool $purchasePrices = false): Builder
+    public static function configure(Builder $query, HasTable $livewire, bool $retailPrice = false, bool $purchasePrices = false, array $additionalColumns = []): Builder
     {
         $model = $query->getModel();
-        $query->beforeQuery(function (QueryBuilder $base) use ($livewire, $model, $retailPrice, $purchasePrices): void {
+        $query->beforeQuery(function (QueryBuilder $base) use ($livewire, $model, $retailPrice, $purchasePrices, $additionalColumns): void {
             if ($base->aggregate !== null || ! array_filter($base->columns ?? ['*'],
                 fn ($column): bool => is_string($column) && in_array($column, ['*', 'pricing_calculation_rows.*'], true))) {
                 return;
             }
             $dependencies = ($retailPrice ? ['previous_season_price' => ['previous_season_price']] : [])
                 + ($purchasePrices ? self::PURCHASE_DEPENDENCIES : []);
+            foreach ($additionalColumns as $name => $definition) {
+                $dependencies[$name] = [$name];
+            }
             $fields = self::requiredFields($livewire, $dependencies);
             if ($fields === []) {
                 return;
@@ -41,7 +44,17 @@ class PricingHistoricalColumns
             }
             $purchaseFields = array_values(array_intersect($fields, array_keys(RetailSeasonPurchasePriceComparison::FIELDS)));
             if ($purchaseFields !== []) {
-                app(RetailSeasonPurchasePriceComparison::class)->addColumns($projection, $seasonId, $purchaseFields);
+                $comparison = app(RetailSeasonPurchasePriceComparison::class);
+                if (method_exists($livewire, 'overviewSeasonContexts')) {
+                    foreach ($purchaseFields as $field) {
+                        $projection->selectSub($comparison->fieldQueryForContexts($field, $livewire->overviewSeasonContexts), $field);
+                    }
+                } else {
+                    $comparison->addColumns($projection, $seasonId, $purchaseFields);
+                }
+            }
+            foreach (array_intersect($fields, array_keys($additionalColumns)) as $field) {
+                $projection->selectSub(clone $additionalColumns[$field]['query'], $field);
             }
         });
 

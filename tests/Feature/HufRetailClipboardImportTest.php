@@ -24,6 +24,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -104,16 +105,102 @@ class HufRetailClipboardImportTest extends TestCase
         $this->assertSame(0, DB::table('price_list_items')->count());
     }
 
-    public function test_equal_calculated_price_and_identical_existing_manual_price_preserve_approvals(): void
+    public function test_equal_final_and_calculated_or_identical_manual_prices_preserve_approvals(): void
     {
         $review = app(RetailPriceReviewService::class);
-        $review->setManualPrice($this->retail(), '2490');
         $review->approveCurrentPrice($this->retail());
         $before = $this->retail()->getAttributes();
         $this->assertSame('equal', $this->import("B10024W27\t1990")['entries'][0]['status']);
         $this->assertSame($before, $this->retail()->getAttributes());
+        $review->setManualPrice($this->retail(), '2490');
+        $review->approveCurrentPrice($this->retail());
+        $before = $this->retail()->getAttributes();
         $this->assertSame('unchanged', $this->import("B10024W27\t2490")['entries'][0]['status']);
         $this->assertSame($before, $this->retail()->getAttributes());
+    }
+
+    public static function overrides(): array
+    {
+        return [['manual'], ['retained'], ['both']];
+    }
+
+    #[DataProvider('overrides')]
+    public function test_pasted_calculated_price_clears_different_overrides_and_requires_new_approval(string $kind): void
+    {
+        $review = app(RetailPriceReviewService::class);
+        $review->setManualPrice($this->retail(), '2490');
+        $review->approveCurrentPrice($this->retail());
+        $row = $this->retail();
+        if ($kind !== 'manual') {
+            $row->update(['manual_price' => $kind === 'both' ? 2490 : null, 'retained_price' => 2990, 'requires_review' => true]);
+        }
+        $dependent = PricingCalculationRow::create(['pricing_project_id' => $this->project->id, 'product_id' => $this->product->id,
+            'price_list_id' => $this->list->id, 'price_type' => 'outlet', 'currency_id' => $this->list->currency_id,
+            'source_retail_row_id' => $row->id, 'calculated_price' => 990, 'requires_review' => false]);
+        $result = $this->import("B10024W27\t1990");
+        $row->refresh();
+        $this->assertSame(1, $result['updated_rows']);
+        $this->assertSame(1, $result['updated_models']);
+        $this->assertSame(1, $result['restored_rows']);
+        $this->assertSame(0, $result['equal']);
+        $this->assertSame('updated', $result['entries'][0]['status']);
+        $this->assertSame(1, $result['entries'][0]['restored_rows']);
+        $this->assertStringContainsString('Kalkulált árra visszaállítva', $result['entries'][0]['message']);
+        $this->assertSame([$row->id], $result['row_ids']);
+        $this->assertSame('1990.0000', $row->final_price);
+        $this->assertNull($row->manual_price);
+        $this->assertNull($row->retained_price);
+        $this->assertSame('calculated', $row->status);
+        $this->assertFalse($row->requires_review);
+        $this->assertNull($row->approved_by);
+        $this->assertNull($row->approved_at);
+        $this->assertNull($row->reviewed_by);
+        $this->assertNull($row->reviewed_at);
+        $this->assertArrayNotHasKey('approval', $row->calculation_snapshot);
+        $this->assertTrue($dependent->fresh()->requires_review);
+        $this->assertDatabaseCount('price_list_items', 0);
+        // A second paste is an exact no-op, not another approval/status change.
+        $before = $row->getAttributes();
+        $result = $this->import("B10024W27\t1990");
+        $this->assertSame(1, $result['equal']);
+        $this->assertSame(0, $result['restored_rows']);
+        $this->assertSame($before, $row->fresh()->getAttributes());
+    }
+
+    public function test_equal_final_price_with_redundant_overrides_is_not_changed(): void
+    {
+        $review = app(RetailPriceReviewService::class);
+        $review->setManualPrice($this->retail(), '1990');
+        $review->approveCurrentPrice($this->retail());
+        $row = $this->retail();
+        $row->update(['retained_price' => 1990]);
+        $before = $row->fresh()->getAttributes();
+        $result = $this->import("B10024W27\t1990");
+        $this->assertSame(1, $result['equal']);
+        $this->assertSame(0, $result['updated_rows']);
+        $this->assertSame($before, $row->fresh()->getAttributes());
+    }
+
+    public function test_color_rows_can_be_restored_manually_changed_or_skipped_in_one_model(): void
+    {
+        foreach (['BK' => 660, 'WH' => 460] as $code => $cost) {
+            $color = Color::create(['product_id' => $this->product->id, 'code' => $code, 'name_hu' => $code, 'active' => true]);
+            PricingCalculationRow::create(['pricing_project_id' => $this->project->id, 'product_id' => $this->product->id,
+                'color_id' => $color->id, 'price_type' => 'cost', 'currency_id' => $this->list->currency_id, 'calculated_price' => $cost]);
+        }
+        app(HufRetailCalculationService::class)->recalculate($this->project, $this->list);
+        $this->retail()->update(['retained_price' => 2490]);
+        $result = $this->import("B10024W27\t1990");
+        $this->assertSame(2, $result['updated_rows']);
+        $this->assertSame(1, $result['restored_rows']);
+        $this->assertSame(1, $result['entries'][0]['equal_rows']);
+        $this->assertStringContainsString('Manuális ár betöltve: 1 ársor.', $result['entries'][0]['message']);
+        $this->assertStringContainsString('Kalkulált árra visszaállítva: 1 ársor', $result['entries'][0]['message']);
+        $this->assertNull($this->retail()->manual_price);
+        $this->assertNull($this->retail()->retained_price);
+        $colors = PricingCalculationRow::where('price_type', 'retail')->whereNotNull('color_id')->get()->keyBy(fn ($row) => $row->color->code);
+        $this->assertSame('1990.0000', $colors['BK']->manual_price);
+        $this->assertNull($colors['WH']->manual_price);
     }
 
     public function test_invalid_rows_and_duplicate_normalized_codes_are_reported_without_writes(): void

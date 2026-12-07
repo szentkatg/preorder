@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 class PricingOverviewQuery
 {
     /** Correlated, color-safe SQL projections keep every displayed price/multiplier sortable and filterable. */
-    public function columns(PriceList $list): array
+    public function columns(PriceList $list, ?array $seasonContexts = null): array
     {
         $table = 'pricing_calculation_rows';
         $base = DB::table($table.' as overview_price')->whereColumn('overview_price.pricing_project_id', $table.'.pricing_project_id')
@@ -18,7 +18,9 @@ class PricingOverviewQuery
             ->where('overview_price.currency_id', $list->currency_id)->limit(1);
         $rate = $list->currency->code === 'HUF' ? '1.0'
             : 'COALESCE(overview_price.retail_exchange_rate, (SELECT rate_source.retail_exchange_rate FROM '.$table.' AS rate_source WHERE rate_source.id = overview_price.source_retail_row_id))';
-        $retail = '(SELECT retail_source.final_price FROM '.$table.' AS retail_source WHERE retail_source.id = overview_price.source_retail_row_id)';
+        $retail = '(SELECT retail_source.final_price FROM '.$table.' AS retail_source WHERE retail_source.id = overview_price.source_retail_row_id'
+            .' AND retail_source.pricing_project_id = overview_price.pricing_project_id AND retail_source.product_id = overview_price.product_id'
+            .' AND retail_source.color_key = overview_price.color_key AND retail_source.currency_id = overview_price.currency_id)';
         $wholesale = '(SELECT wholesale_source.final_price FROM '.$table.' AS wholesale_source WHERE wholesale_source.id = overview_price.source_wholesale_row_id)';
         $values = ['price' => ['Végleges '.$list->currency->code, 'overview_price.final_price'],
             'parameter' => [match ($list->type) {
@@ -34,8 +36,13 @@ class PricingOverviewQuery
         }
         if ($list->currency->code !== 'HUF') {
             $values['rate'] = ['Használt árfolyam (HUF/'.$list->currency->code.')', $rate];
+            if ($list->type === 'retail') {
+                $values['country_multiplier'] = ['Végleges országszorzó', 'CASE WHEN overview_price.base_price > 0 THEN 1.0 * overview_price.final_price / overview_price.base_price ELSE NULL END'];
+            }
         }
-        if ($list->type !== 'retail') {
+        if ($list->type === 'outlet') {
+            $values['outlet_discount'] = ['Végleges outlet kedvezmény %', 'CASE WHEN '.$retail.' > 0 THEN (1.0 - 1.0 * overview_price.final_price / '.$retail.') * 100 ELSE NULL END'];
+        } elseif ($list->type !== 'retail') {
             $values['retail_ratio'] = ['Bruttó kisker / ár', $retail.' / NULLIF(overview_price.final_price, 0)'];
         }
         if ($list->type === 'distributor') {
@@ -56,6 +63,10 @@ class PricingOverviewQuery
                     'query' => (clone $base)->join('currencies as target_currency', 'target_currency.id', '=', 'overview_price.purchase_currency_id')
                         ->select('target_currency.code')];
             }
+        }
+        if ($seasonContexts !== null) {
+            $result['overview_'.$list->id.'_previous_price'] = ['label' => $list->code.' – Előző szezon '.$list->currency->code,
+                'kind' => 'previous_price', 'query' => app(PreviousSeasonRetailPriceService::class)->priceQueryForContexts($seasonContexts, $list->id)];
         }
 
         return $result;

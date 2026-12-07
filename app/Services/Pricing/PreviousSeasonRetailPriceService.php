@@ -53,6 +53,53 @@ class PreviousSeasonRetailPriceService
         return $this->pairQueryFor($season, $previous);
     }
 
+    /** Resolve all selected seasons in a fixed number of queries, once per page request. */
+    public function seasonContexts(array $seasonIds): array
+    {
+        if ($seasonIds === []) {
+            return [];
+        }
+        $current = Season::whereIn('id', array_unique($seasonIds))->get();
+        $codes = [];
+        foreach ($current as $season) {
+            if (preg_match('/^([WS])(\d{2})$/i', trim($season->code), $matches)) {
+                foreach ([1, 2] as $offset) {
+                    if ((int) $matches[2] >= $offset) {
+                        $codes[] = strtoupper($matches[1]).str_pad((string) ((int) $matches[2] - $offset), 2, '0', STR_PAD_LEFT);
+                    }
+                }
+            }
+        }
+        $history = $codes === [] ? collect() : Season::whereIn(DB::raw('UPPER(code)'), array_unique($codes))->get()->keyBy(fn ($season) => strtoupper($season->code));
+        $contexts = [];
+        foreach ($current as $season) {
+            $previous = $older = null;
+            if (preg_match('/^([WS])(\d{2})$/i', trim($season->code), $matches)) {
+                $code = strtoupper($matches[1]);
+                $previous = $history->get($code.str_pad((string) ((int) $matches[2] - 1), 2, '0', STR_PAD_LEFT));
+                $older = $history->get($code.str_pad((string) ((int) $matches[2] - 2), 2, '0', STR_PAD_LEFT));
+            }
+            $contexts[$season->id] = [$season, $previous, $older];
+        }
+
+        return $contexts;
+    }
+
+    public function pairQueryForContext(array $context): QueryBuilder
+    {
+        return $this->pairQueryFor($context[0], $context[1]);
+    }
+
+    public function priceQueryForContexts(array $contexts, int $priceListId): QueryBuilder
+    {
+        $queries = [];
+        foreach ($contexts as $seasonId => [$season, $previous, $older]) {
+            $queries[$seasonId] = $this->historicalPriceQuery($season, $previous, $older, priceListId: $priceListId);
+        }
+
+        return PricingSeasonQuery::combine($queries);
+    }
+
     /** Resolve at most two same-type historical seasons, in two constant-size queries. */
     private function seasonContext(?int $seasonId): array
     {
@@ -143,9 +190,9 @@ class PreviousSeasonRetailPriceService
         return $this->historicalPriceQuery(...$this->seasonContext($seasonId));
     }
 
-    private function historicalPriceQuery(?Season $season, ?Season $previous, ?Season $older, bool $sourceCode = false): QueryBuilder
+    private function historicalPriceQuery(?Season $season, ?Season $previous, ?Season $older, bool $sourceCode = false, ?int $priceListId = null): QueryBuilder
     {
-        $primary = $this->priceForPair($this->pairQueryFor($season, $previous), $previous, $sourceCode);
+        $primary = $this->priceForPair($this->pairQueryFor($season, $previous), $previous, $sourceCode, $priceListId);
         if (! $season || ! $older) {
             return $primary;
         }
@@ -158,18 +205,20 @@ class PreviousSeasonRetailPriceService
             $primaryCount = $this->automaticCandidates($season, $previous)->select('prior_match.candidate_count');
             $olderPair->whereRaw('COALESCE(('.$primaryCount->toSql().'), 0) <= 1', $primaryCount->getBindings());
         }
-        $fallback = $this->priceForPair($olderPair, $older, $sourceCode);
+        $fallback = $this->priceForPair($olderPair, $older, $sourceCode, $priceListId);
 
         return DB::query()->selectRaw('COALESCE(('.$primary->toSql().'), ('.$fallback->toSql().'))',
             [...$primary->getBindings(), ...$fallback->getBindings()]);
     }
 
-    private function priceForPair(QueryBuilder $pair, ?Season $previous, bool $sourceCode): QueryBuilder
+    private function priceForPair(QueryBuilder $pair, ?Season $previous, bool $sourceCode, ?int $priceListId = null): QueryBuilder
     {
         $query = DB::table('price_list_items as previous_price')->whereNotNull('previous_price.net_price')
             ->where('previous_price.season_id', $previous?->id ?? 0)
-            ->whereColumn('previous_price.price_list_id', 'pricing_calculation_rows.price_list_id')
             ->where('previous_price.product_id', $pair)->limit(1);
+        $priceListId === null
+            ? $query->whereColumn('previous_price.price_list_id', 'pricing_calculation_rows.price_list_id')
+            : $query->where('previous_price.price_list_id', $priceListId);
 
         return $sourceCode ? $query->selectRaw('?', [$previous?->code]) : $query->select('previous_price.net_price');
     }

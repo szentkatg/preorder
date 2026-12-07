@@ -57,8 +57,15 @@ HUF kisker kalkulációjára dolgozunk, nem csak az aktuális lapra vagy szűré
 Más projekthez, árlistához vagy ártípushoz nem írunk árat. Új kalkulációs sor
 nem keletkezik; több színszintű ársornál egyenként vizsgáljuk az áregyezést.
 
-- Kalkulált árral egyező értéket nem töltünk manuális árként; a meglévő
-  manuális/megtartott ár és jóváhagyás is változatlan marad.
+- Ha a beillesztett ár a kalkulált és a végleges árral is egyezik, a sor
+  és a jóváhagyása változatlan marad.
+- Ha a beillesztett ár csak a kalkulálttal egyezik, de a végleges ettől eltér,
+  a régi manuális és megtartott árat töröljük. A kalkulált lesz a végleges,
+  üres manuális mezővel; a sor „Kalkulált ár” státuszba kerül, a korábbi
+  jóváhagyás megszűnik, új jóváhagyás szükséges. A függő árak felülvizsgálandók.
+  Például 269,99 kalkulált és 299,99 megtartott ár mellett a 269,99 beillesztése
+  ténylegesen 269,99-re állítja a végleges árat. Elavult kalkulációt itt is előbb
+  újra kell számítani; nem töröljük az árát az ellenőrzés megkerülésével.
 - A már azonos manuális ár újbóli beillesztése nem vonja vissza a jóváhagyást.
 - Az eltérő manuális ár a szokásos kézi módosítási folyamaton keresztül mentődik:
   új jóváhagyás szükséges, a függő árak felülvizsgálandók. Az elavult kalkulációt
@@ -69,6 +76,8 @@ nem keletkezik; több színszintű ársornál egyenként vizsgáljuk az áregyez
 
 A végén automatikus, görgethető eredményablak mutatja az eredeti vágólapsor
 számát, a beillesztett/tisztított kódot, az árat, a kalkulált árat és az eredményt.
+A kalkulált árra visszaállított ársorok a módosított sorok részhalmaza; számukat
+az összesítés és a sor üzenete is külön jelzi, nem kihagyott sorként jelennek meg.
 A teljes jelentés felhasználóhoz és laphoz kötött, egyórás cache-ben van;
 nem növeli minden további Livewire-kérés méretét. A táblázatból csak a módosult
 cellák és fejlécátlagok frissülnek, a sorrend, szűrés és oszlopbeállítás megmarad.
@@ -91,8 +100,9 @@ sorként szerepel; eltérő pénznemet megnevező fejléc esetén a teljes betö
 elutasításra kerül. Pénznemjelölés nélküli szám mindig a választott pénznem.
 
 A HUF-os beolvasás összes egyéb szabálya érvényes: kódtisztítás,
-kalkulált árral egyező sorok kihagyása, változatlan manuális ár jóváhagyásának
-megőrzése, hibás és nem talált sorok részletes listázása. Az eredményablakban
+kalkulált és végleges árral is egyező sorok kihagyása, csak a kalkulálttal egyező
+ár beillesztésekor az eltérő régi kézi/megtartott ár törlése, változatlan manuális
+ár jóváhagyásának megőrzése, hibás és nem talált sorok részletes listázása. Az eredményablakban
 az árlista és a pénznem is látható. Más projekt, pénznem, HUF-forrássor vagy
 azonos pénznemű másik árlista nem módosul. A függő nagyker/outlet árakat
 felülvizsgálatra jelöljük, de nem írjuk át és nem hagyjuk jóvá automatikusan.
@@ -102,6 +112,22 @@ Technikailag a közös `RetailClipboardImportService` és `HasRetailClipboardImp
 végzi a feldolgozást. A HUF-os szolgáltatás és művelet eredeti neve, háromparaméteres
 API-ja kompatibilis marad, és a HUF-művelet a devizás oldalon továbbra sem hívható.
 Nincs új jogosultság, migráció vagy frontendbuild.
+
+### Cseh outlet a devizás kisker listában (2026-12-07)
+
+A **Devizás kisker árak** oldalon a **CZK** pénznemet kiválasztva az aktív,
+az árprojekthez outletkedvezménnyel konfigurált **Outlet_CZ** árlista is
+megjelenik, ugyanúgy, mint a HUF oldalon: minimum és tényleges kedvezmény,
+kalkulált, manuális és végleges ár, felülvizsgálati jelző és státusz.
+Az outlet a kapcsolt cseh kiskerárból számolódik, az összegek CZK-ban értendők.
+Elérhető az újraszámítás, kézi szerkesztés, önálló és kiskerrel közös jóváhagyás,
+oszlopkeresés, rendezés, tizedesbeállítás és számszerű Excel-export is.
+
+A pénznemváltás és a megjegyzett CZK pénznem visszatöltése a táblázat
+oszlopkezelőjét is frissíti, így az outletoszlopok azonnal látszanak, a saját
+elrejtési és sorrendbeállítások megmaradnak. EUR/PLN/RON nézetben a cseh
+outlet nem jelenik meg; ott csak az adott pénznemhez konfigurált outlet lenne
+elérhető. A HUF outlet nem módosul a CZK műveletektől. Nincs migráció vagy build.
 
 ## Értékkel súlyozott szorzóátlagok (2026-10-16)
 
@@ -973,7 +999,7 @@ Kézi módosításhoz kalkulációs sor **Update** és termék **Update** jog is
 
 ### Rejtett történeti oszlopok és szűrési teljesítmény (2026-12-04)
 
-A HUF/devizás kisker listák és a teljes áttekintés a történeti árakat csak akkor
+A HUF/devizás kisker-, nagykerlisták és a teljes áttekintés a történeti árakat csak akkor
 kérik a sorokhoz, ha az érintett oszlop látható, vagy aktív keresés/rendezés igényli.
 A `PricingHistoricalColumns` közös réteg a tényleges SELECT előtt ellenőrzi az
 aktuális oszlopbeállítást. A darabszám- és átlaglekérdezésekbe nem teszi bele a
@@ -996,6 +1022,44 @@ SQLite/Livewire-tesztadatok, nem a teszttárhelyen mért válaszidők.
 Ellenőrzés: `PricingHistoricalColumnsTest`, `PreviousSeasonRetailPriceTest`,
 `PricingMultiplierAverageTest`, láthatóoszlop-export és inkrementális rács tesztek.
 Nincs migráció, üzleti adatváltozás, új jogosultság vagy külső függőség.
+
+### Több árprojekt és teljes történeti áráttekintés (2026-12-07)
+
+A **Teljes áráttekintés** tetején az Árprojektek kereshető, többválasztós mező.
+A kiválasztást felhasználónként megjegyezzük, a többi árképzési oldal továbbra is
+egy projektet kezel. Kiválasztás nélkül nincs lista. A nyitott és az archív
+projektek továbbra is külön választhatók; az archív nézetben nincs szerkesztés.
+Minden sorban megjeleníthető az árprojekt neve és a szezonkód. A többprojektes
+nézet nem vonja össze azonos modell/szín különböző projektekhez tartozó árait.
+
+Minden megjelenített árlistához külön **Előző szezon [pénznem]** oszlop tartozik:
+kisker, nagyker, disztribútor és outlet árakhoz egyaránt. A forrás a párosított
+termék azonos árlistájának `price_list_items.net_price` értéke, nem a kalkulációja.
+Több szezon együttes megjelenítésekor minden sor a saját árprojektje szezonjából
+keresi az előzményt. Az eddigi kézi párosítás, kizárás, egyértelmű névegyezés és
+legfeljebb két korábbi azonos típusú szezon szabálya megmarad. A korábbi
+beszerzési ár továbbra is csak a közvetlen előző szezonhoz és annak árfolyamához
+kötött. Hiányzó árnál gondolatjel jelenik meg, nincs más pénznemről helyettesítés.
+
+A devizás normál kisker árakhoz **Végleges országszorzó** is tartozik:
+`végleges devizás kisker / átváltott HUF kisker alap`. Ez tartalmazza a kerekítés,
+a kézi ár és a megtartott jóváhagyott ár hatását is, nem pusztán a paraméter értéke.
+
+Az **Outlet_HU** és **Outlet_CZ** ugyanazokat az adatokat adja: végleges és korábbi
+ár, minimális kedvezményparaméter, bekerülési szorzó, állapot, szükség esetén
+árfolyam. A kapcsolódó normál kiskerhez beállított aktív outlet árlista oszlopai
+akkor is választhatók, ha még nincs kalkuláció; ez nem számít vagy ment új árat.
+A korábbi „Bruttó kisker / ár” helyett **Végleges outlet kedvezmény %** szerepel:
+`(1 − végleges outlet ár / a forrásként kapcsolt normál kisker végleges ára) × 100`.
+Csak azonos projekt/modell/szín/pénznem forrás használható; hiányzó vagy nulla
+kisker alapnál nincs érték. A negatív kedvezményt nem rejtjük el vagy korlátozzuk.
+
+A **Nagyker árak** HUF és EUR listájában is elérhető az **Előző szezon nagyker**
+oszlop, az azonos nagykerárlista mentett nettó árával. Az új számmezők rendezhetők,
+oszloponként kereshetők, ki-/bekapcsolhatók, tizedeseik állíthatók és Excelbe
+számként exportálhatók. Rejtett, kereséshez/rendezéshez sem szükséges történeti
+árakat a rekordlekérdezés nem számol, a számláló és az átlag sem kap felesleges
+történeti SELECT-oszlopokat. Nincs migráció vagy publikáltár-változás.
 
 Ellenőrzés: a teljes csomag 180/182 tesztje sikeres (1285 ellenőrzés).
 A két korábbi admin-resource darabszám-elvárás továbbra is hibás (30 helyett

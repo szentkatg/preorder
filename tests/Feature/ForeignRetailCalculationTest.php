@@ -171,7 +171,9 @@ class ForeignRetailCalculationTest extends TestCase
         $page->selectTableRecords([$this->retail()])->call('selectRetailCurrency', 'CZK')->assertSet('selectedTableRecords', [])
             ->assertCanSeeTableRecords([$this->retail($czk)])->assertCanNotSeeTableRecords([$this->retail()])
             ->assertSee('Előző szezon kisker CZK');
-        Livewire::test(PricingForeignRetailCalculations::class)->assertSet('retailCurrency', 'CZK');
+        Livewire::test(PricingForeignRetailCalculations::class)->assertSet('retailCurrency', 'CZK')
+            ->assertCanSeeTableRecords([$this->retail($czk)])->assertCanNotSeeTableRecords([$this->retail()])
+            ->assertSee('Előző szezon kisker CZK');
     }
 
     public function test_archive_prevents_foreign_recalculation_manual_edits_and_bulk_approval(): void

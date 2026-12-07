@@ -5,12 +5,13 @@
     <p><strong>{{ $result['project'] ?? '' }} — {{ $result['price_list'] ?? '' }} ({{ $result['currency'] ?? 'HUF' }})</strong></p>
     <p>
         Betöltve: <strong>{{ $result['updated_models'] ?? 0 }} modell / {{ $result['updated_rows'] ?? 0 }} ársor</strong>.
-        Kalkulált árral egyező, teljesen kihagyott modell: <strong>{{ $result['equal'] ?? 0 }}</strong>.
+        Ebből kalkulált árra visszaállítva: <strong>{{ $result['restored_rows'] ?? 0 }} ársor</strong>.
+        Kalkulált és végleges árral is egyező, teljesen kihagyott modell: <strong>{{ $result['equal'] ?? 0 }}</strong>.
         Nem talált modell vagy kalkuláció: <strong>{{ $result['not_found'] ?? 0 }}</strong>.
         Már meglévő manuális ár miatt változatlan modell: <strong>{{ $result['unchanged'] ?? 0 }}</strong>.
         Egyéb hibás sor: <strong>{{ $result['errors'] ?? 0 }}</strong>.
     </p>
-    <p>Az árak nem kaptak automatikus jóváhagyást. A kalkulált árral egyező ársorok és a publikált árak változatlanok maradtak.</p>
+    <p>A módosított árak nem kaptak automatikus jóváhagyást. A kalkulált árra visszaállított sorok régi kézi/megtartott ára törlődött, a manuális mező üres maradt. A teljesen egyező ársorok jóváhagyása és a publikált árak változatlanok maradtak.</p>
     <div style="max-height:60vh;overflow:auto;border:1px solid #6b7280;border-radius:.25rem">
         <table style="width:100%;border-collapse:collapse;text-align:left">
             <thead style="position:sticky;top:0;background:var(--gray-100,#f3f4f6);color:#111827">

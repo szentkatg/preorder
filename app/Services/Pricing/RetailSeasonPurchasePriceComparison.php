@@ -17,14 +17,27 @@ class RetailSeasonPurchasePriceComparison
         'previous_season_purchase_currency' => 'comparison_currency.code',
     ];
 
-    public function fieldQuery(string $field, ?int $seasonId): QueryBuilder
+    public function fieldQuery(string $field, ?int $seasonId, ?array $context = null): QueryBuilder
     {
         if (! isset(self::FIELDS[$field])) {
             throw new DomainException('Ismeretlen beszerzésiár-összehasonlító oszlop.');
         }
 
-        return (str_starts_with($field, 'current_') ? $this->currentOffer() : $this->previousOffer($seasonId))
+        return (str_starts_with($field, 'current_') ? $this->currentOffer() : $this->previousOffer($seasonId, $context))
             ->select(self::FIELDS[$field]);
+    }
+
+    public function fieldQueryForContexts(string $field, array $contexts): QueryBuilder
+    {
+        if (str_starts_with($field, 'current_')) {
+            return $this->fieldQuery($field, null);
+        }
+        $queries = [];
+        foreach ($contexts as $seasonId => $context) {
+            $queries[$seasonId] = $this->fieldQuery($field, $seasonId, $context);
+        }
+
+        return PricingSeasonQuery::combine($queries);
     }
 
     /** @param array<string>|null $fields */
@@ -62,17 +75,17 @@ class RetailSeasonPurchasePriceComparison
             ->where('comparison_current.active', true)->where('comparison_current.purchase_price', '>=', 0)->limit(1);
     }
 
-    private function previousOffer(?int $seasonId): QueryBuilder
+    private function previousOffer(?int $seasonId, ?array $context = null): QueryBuilder
     {
         $pairing = app(PreviousSeasonRetailPriceService::class);
-        $previous = $pairing->previousSeason($seasonId ? Season::find($seasonId) : null);
+        $previous = $context !== null ? $context[1] : $pairing->previousSeason($seasonId ? Season::find($seasonId) : null);
         $offers = DB::table('product_purchase_prices as comparison_prior')
             ->join('currencies as comparison_currency', 'comparison_currency.id', '=', 'comparison_prior.currency_id')
             ->leftJoin('exchange_rates as comparison_rate', fn ($join) => $join
                 ->on('comparison_rate.currency_id', '=', 'comparison_prior.currency_id')
                 ->where('comparison_rate.season_id', '=', $previous?->id ?? 0)->where('comparison_rate.active', '=', true))
             ->where('comparison_prior.active', true)->where('comparison_prior.purchase_price', '>=', 0)
-            ->where('comparison_prior.product_id', $pairing->pairQuery($seasonId))
+            ->where('comparison_prior.product_id', $context !== null ? $pairing->pairQueryForContext($context) : $pairing->pairQuery($seasonId))
             ->where(function ($query): void {
                 // Model offers apply to all colors; a color offer must match
                 // the same color code on the paired product, never another color.

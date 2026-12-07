@@ -46,10 +46,10 @@ class RetailClipboardImportService
                 ->where('price_type', PricingCalculationRow::TYPE_RETAIL)->orderBy('id')->lockForUpdate()->get()->groupBy('product_id');
             $counts = collect($entries)->whereNotNull('model_code')->countBy('model_code');
             $result = ['project' => $project->name, 'price_list' => $list->code, 'currency' => $currencyCode, 'updated_rows' => 0, 'updated_models' => 0,
-                'equal' => 0, 'not_found' => 0, 'unchanged' => 0, 'errors' => 0, 'entries' => [], 'row_ids' => []];
+                'restored_rows' => 0, 'equal' => 0, 'not_found' => 0, 'unchanged' => 0, 'errors' => 0, 'entries' => [], 'row_ids' => []];
 
             foreach ($entries as $entry) {
-                $entry += ['updated_rows' => 0, 'equal_rows' => 0, 'calculated_prices' => []];
+                $entry += ['updated_rows' => 0, 'restored_rows' => 0, 'equal_rows' => 0, 'calculated_prices' => []];
                 if ($entry['status'] === 'error') {
                     $result['errors']++;
                 } elseif ($counts[$entry['model_code']] > 1) {
@@ -73,14 +73,25 @@ class RetailClipboardImportService
                     try {
                         // A model with color-level calculations is imported atomically, including dependency invalidation.
                         $changed = DB::transaction(function () use ($modelRows, $entry, $currencyCode): array {
-                            $changed = ['ids' => [], 'equal' => 0];
+                            $changed = ['ids' => [], 'restored' => 0, 'equal' => 0];
                             foreach ($modelRows as $row) {
                                 Gate::authorize('update', $row);
                                 if ($row->calculated_price === null || BigDecimal::of($row->calculated_price)->isLessThanOrEqualTo(0)) {
                                     throw new DomainException('Hiányzó vagy nem pozitív kalkulált ár; előbb számítsd újra a '.$currencyCode.' kisker árakat.');
                                 }
                                 if (BigDecimal::of($entry['price'])->isEqualTo($row->calculated_price)) {
-                                    $changed['equal']++;
+                                    if ($row->final_price !== null && BigDecimal::of($entry['price'])->isEqualTo($row->final_price)) {
+                                        $changed['equal']++;
+
+                                        continue;
+                                    }
+                                    // The pasted value is the intended final price. A match with
+                                    // the calculation must not hide a different retained/manual price.
+                                    // Clearing via the manual-edit flow requires fresh approval;
+                                    // acceptCalculatedPrice() would incorrectly auto-approve it.
+                                    $this->review->setManualPrice($row, null);
+                                    $changed['restored']++;
+                                    $changed['ids'][] = $row->id;
 
                                     continue;
                                 }
@@ -94,17 +105,20 @@ class RetailClipboardImportService
                             return $changed;
                         });
                         $entry['updated_rows'] = count($changed['ids']);
+                        $entry['restored_rows'] = $changed['restored'];
                         $entry['equal_rows'] = $changed['equal'];
                         $entry['status'] = $changed['ids'] !== [] ? 'updated' : ($changed['equal'] === $modelRows->count() ? 'equal' : 'unchanged');
                         $entry['message'] = match ($entry['status']) {
-                            'updated' => 'Manuális ár betöltve: '.$entry['updated_rows'].' ársor.'
-                                .($changed['equal'] ? ' Kalkulált árral egyező, érintetlenül hagyott ársor: '.$changed['equal'].'.' : ''),
-                            'equal' => 'A kalkulált árral egyezik, nem írtunk be manuális árat. A korábbi manuális ár is változatlan.',
+                            'updated' => ($entry['updated_rows'] > $changed['restored'] ? 'Manuális ár betöltve: '.($entry['updated_rows'] - $changed['restored']).' ársor. ' : '')
+                                .($changed['restored'] ? 'Kalkulált árra visszaállítva: '.$changed['restored'].' ársor; a korábbi kézi/megtartott ár törölve, új jóváhagyás szükséges.' : '')
+                                .($changed['equal'] ? ' A kalkulált és a végleges árral is egyező, érintetlenül hagyott ársor: '.$changed['equal'].'.' : ''),
+                            'equal' => 'A kalkulált és a végleges árral is egyezik; az ársor és a jóváhagyás változatlan.',
                             default => 'A többi ársorban már ez a manuális ár szerepel; nem változtattuk meg a jóváhagyását.'
-                                .($changed['equal'] ? ' Kalkulált árral egyező, kihagyott ársor: '.$changed['equal'].'.' : ''),
+                                .($changed['equal'] ? ' A kalkulált és a végleges árral is egyező, kihagyott ársor: '.$changed['equal'].'.' : ''),
                         };
                         $result[$entry['status'] === 'updated' ? 'updated_models' : $entry['status']]++;
                         $result['updated_rows'] += $entry['updated_rows'];
+                        $result['restored_rows'] += $entry['restored_rows'];
                         array_push($result['row_ids'], ...$changed['ids']);
                     } catch (DomainException|AuthorizationException $exception) {
                         $entry['status'] = 'error';

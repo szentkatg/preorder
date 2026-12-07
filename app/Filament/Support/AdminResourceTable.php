@@ -198,7 +198,9 @@ class AdminResourceTable
         }
 
         if ($modelClass === PricingCalculationRow::class && ($column->getExtraAttributes()['data-pricing-season-purchase-column'] ?? false)) {
-            $projection = fn ($livewire) => app(RetailSeasonPurchasePriceComparison::class)->fieldQuery($column->getName(), $livewire->pricingSelectedProject?->season_id);
+            $projection = fn ($livewire) => method_exists($livewire, 'overviewSeasonContexts')
+                ? app(RetailSeasonPurchasePriceComparison::class)->fieldQueryForContexts($column->getName(), $livewire->overviewSeasonContexts)
+                : app(RetailSeasonPurchasePriceComparison::class)->fieldQuery($column->getName(), $livewire->pricingSelectedProject?->season_id);
             $column->sortable(query: fn (Builder $query, string $direction, $livewire) => $query->orderBy($projection($livewire), $direction))
                 ->searchable(query: function (Builder $query, string $search, $livewire) use ($projection): Builder {
                     $value = $projection($livewire);

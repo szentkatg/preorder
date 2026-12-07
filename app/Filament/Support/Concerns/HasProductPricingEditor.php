@@ -90,10 +90,11 @@ trait HasProductPricingEditor
                     $action->halt();
                 }
                 Notification::make()->title('A termék összes ára mentve és jóváhagyva')->success()->send();
-                unset($this->overviewLists, $this->outletPriceLists, $this->pricingMultiplierAverages, $this->averageRetailMultiplier,
+                unset($this->overviewLists, $this->overviewPriceDefinitions, $this->outletPriceLists, $this->pricingMultiplierAverages, $this->averageRetailMultiplier,
                     $this->averageCostBasedMultiplier, $this->averageNetNetMultiplier, $this->averageDistributorNetNetMultiplier);
                 if ($previousLists !== null && $previousLists !== $this->overviewLists->modelKeys()) {
                     // Newly created price lists add overview columns without resetting filters or pagination.
+                    $this->cachedDefaultTableColumnState = null;
                     $this->bootedInteractsWithTable();
                 }
                 // Unlike resetTable(), this preserves filters, sort, pagination, selection and column layout.

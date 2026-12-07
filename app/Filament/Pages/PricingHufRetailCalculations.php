@@ -73,6 +73,8 @@ class PricingHufRetailCalculations extends Page implements HasTable
         $this->pricingColumnWidths = $this->loadPricingColumnWidths();
         $this->pricingDecimalPlaces = $this->loadPricingDecimalPlaces();
         if ($this->outletPriceLists->isNotEmpty()) {
+            // Rebuild column-manager defaults after restoring project/currency.
+            $this->cachedDefaultTableColumnState = null;
             AdminResourceTable::refreshPreservingState($this);
         }
     }
