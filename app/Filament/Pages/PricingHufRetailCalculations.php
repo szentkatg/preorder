@@ -102,7 +102,7 @@ class PricingHufRetailCalculations extends Page implements HasTable
 
     protected function getHeaderActions(): array
     {
-        return [CalculateHufRetailAction::make(fn () => $this->pricingSelectedProject), $this->importHufRetailClipboardAction(), $this->calculateOutletAction(), $this->pricingDecimalPlacesAction(),
+        return [CalculateHufRetailAction::make(fn () => $this->pricingSelectedProject), $this->importHufRetailClipboardAction(), $this->calculateOutletAction(), $this->resetOutletToCalculatedAction(), $this->pricingDecimalPlacesAction(),
             Action::make('priceDistribution')->label('Áreloszlás főcsoportonként')->icon('heroicon-o-chart-bar')
                 ->url(fn () => PricingHufRetailPriceDistribution::getUrl())];
     }

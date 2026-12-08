@@ -126,6 +126,58 @@ class AdminTableExportTest extends TestCase
         return ['default' => [[]], 'selected' => [['A' => '#,##0', 'B' => '#,##0.000000']]];
     }
 
+    public function test_opted_in_font_colors_survive_export_chunks_and_do_not_color_other_columns(): void
+    {
+        Schema::create('admin_export_test_rows', function (Blueprint $table) {
+            $table->id();
+            $table->decimal('amount', 12, 4)->nullable();
+            $table->string('code');
+        });
+        $rows = [];
+        for ($index = 0; $index < 1005; $index++) {
+            $rows[] = ['amount' => $index % 2 === 0 ? 1.5 : -1.5, 'code' => '=1+1'];
+        }
+        ExportTestRow::insert($rows);
+        $color = fn ($state) => $state > 0 ? 'success' : 'danger';
+        $attributeReads = 0;
+        $export = $this->export(ExportTestRow::query()->orderBy('id'), [
+            TextColumn::make('amount')->numeric()->color($color)->extraAttributes(function () use (&$attributeReads) {
+                $attributeReads++;
+
+                return ['data-admin-export-color' => true];
+            }),
+            TextColumn::make('code')->color('danger'),
+            TextColumn::make('neutral')->getStateUsing(fn () => 1.5)->numeric()->color($color),
+        ]);
+        $path = tempnam(sys_get_temp_dir(), 'admin-export-colors-');
+        $previousBinder = Cell::getValueBinder();
+        try {
+            file_put_contents($path, Excel::raw($export, ExcelWriter::XLSX));
+            Cell::setValueBinder(new DefaultValueBinder);
+            $workbook = IOFactory::load($path);
+            $sheet = $workbook->getActiveSheet();
+            $this->assertSame(1006, $sheet->getHighestRow());
+            $this->assertSame(1, $attributeReads);
+            foreach ([2 => '16A34A', 3 => 'DC2626', 1001 => 'DC2626', 1002 => '16A34A', 1006 => '16A34A'] as $row => $rgb) {
+                $this->assertSame($rgb, $sheet->getStyle('A'.$row)->getFont()->getColor()->getRGB());
+                $this->assertSame(DataType::TYPE_NUMERIC, $sheet->getCell('A'.$row)->getDataType());
+                $this->assertSame('000000', $sheet->getStyle('B'.$row)->getFont()->getColor()->getRGB());
+                $this->assertSame('000000', $sheet->getStyle('C'.$row)->getFont()->getColor()->getRGB());
+                $this->assertSame('=1+1', $sheet->getCell('B'.$row)->getValue());
+                $this->assertSame(DataType::TYPE_STRING, $sheet->getCell('B'.$row)->getDataType());
+            }
+            $workbook->disconnectWorksheets();
+        } finally {
+            Cell::setValueBinder($previousBinder);
+            unlink($path);
+        }
+    }
+
+    public function test_mapping_an_empty_column_selection_remains_empty(): void
+    {
+        $this->assertSame([], $this->export(ExportTestRow::query(), [])->map(new ExportTestRow));
+    }
+
     private function export(Builder $query, array $columns, array $formats = []): AdminTableExport
     {
         $livewire = Mockery::mock(HasTable::class);

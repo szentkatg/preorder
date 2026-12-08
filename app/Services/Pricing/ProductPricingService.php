@@ -245,7 +245,8 @@ class ProductPricingService
 
         if (! $approve && $pendingReview) {
             // Only successfully recalculated sources are temporarily usable inside this transaction.
-            // Restore their review flags AND propagate them, without changing any approval or price.
+            // Restore source review flags AND propagate them. Non-manual outlets
+            // follow their own recalculation rule; other protected prices remain intact.
             $ids = array_keys($pendingReview);
             $this->rows($project, $product)->whereIn('id', $ids)->update(['requires_review' => true]);
             app(RetailCalculationDependencyService::class)->invalidateRetailDependents($ids);

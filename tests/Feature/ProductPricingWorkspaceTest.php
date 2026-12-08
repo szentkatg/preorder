@@ -847,7 +847,7 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertDatabaseCount('pricing_calculation_rows', 14);
     }
 
-    public function test_project_recalculation_retains_manual_approved_prices_and_propagates_review(): void
+    public function test_project_recalculation_retains_manual_prices_but_refreshes_non_manual_outlets_and_propagates_review(): void
     {
         $settings = $this->settings();
         $settings['data']['manual'][$this->lists['re']->id.'_0'] = 80;
@@ -858,9 +858,16 @@ class ProductPricingWorkspaceTest extends TestCase
         $this->assertSame([], $result['errors']);
         foreach ($before as $old) {
             $new = $old->fresh();
-            $this->assertSame($old->status, $new->status);
+            if ($old->price_type === 'outlet' && $old->manual_price === null) {
+                $this->assertSame('calculated', $new->status);
+                $this->assertNull($new->retained_price);
+                $this->assertNull($new->approved_at);
+                $this->assertSame($new->calculated_price, $new->final_price);
+            } else {
+                $this->assertSame($old->status, $new->status);
+                $this->assertSame($old->final_price, $new->final_price);
+            }
             $this->assertSame($old->manual_price, $new->manual_price);
-            $this->assertSame($old->final_price, $new->final_price);
             $this->assertTrue($new->requires_review, $new->price_type);
         }
         $this->assertDatabaseHas('pricing_calculation_rows', ['product_id' => $this->product->id,

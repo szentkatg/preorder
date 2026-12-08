@@ -1,5 +1,68 @@
 # Kisker, nagyker és disztribútori árkalkuláció
 
+## Outlet újraszámítás és végleges ár (2026-12-08)
+
+Megváltozott forrásár, kedvezményparaméter vagy kerekítés után a nem manuális
+outletárnál az **új kalkulált ár lesz a végleges**. A korábbi megtartott ár és
+jóváhagyás törlődik, a státusz **Kalkulált ár**: új jóváhagyás szükséges.
+A tényleges outletkedvezmény így már az új végleges árból számolódik.
+Ez a korábban megtartott, nem kézi outletárakat is helyreállítja a következő
+újraszámításkor. Változatlan, aktuális kalkuláció ismételt futtatása nem vonja
+vissza a jóváhagyást. A kerekítés változása akkor is új jóváhagyást igényel,
+ha a kerekített összeg végül nem változik.
+
+A **manuális outletár megmarad**; megváltozott kalkuláció esetén felülvizsgálandó
+lesz, és a tényleges kedvezménye továbbra is ebből a kézi végleges árból jön.
+A minimumkedvezmény ellenőrzése és a hibás kalkulációk kihagyása nem változik.
+Az újraszámítás megerősítése és eredményüzenete külön jelzi a nem kézi árak
+alkalmazását, az új jóváhagyás szükségességét és a megtartott manuális árakat.
+
+A szabály kizárólag az outlet ártípusra vonatkozik: a normál kisker-, nagyker-
+és disztribútori árak jóváhagyásvédelme megmarad. Publikált árlistát nem ír át.
+Az éles adatok nem módosulnak a kód elkészítésétől/telepítésétől: az új szabály
+csak a felhasználó által indított újraszámításkor lép életbe. Nincs migráció.
+
+A HUF és devizás kisker oldalon külön **Outlet árak visszaállítása kalkuláltra**
+gomb is van. Megerősítés után csak a kiválasztott árprojekt/aktuális pénznem
+konfigurált outlet ársorait érinti: a kézi és megtartott árakat, valamint a
+jóváhagyást törli. A már meglévő kalkulált érték lesz a végleges, új jóváhagyás
+szükséges. Ez nem újraszámítás: az elavult/hiányzó kalkulációt indoklással
+kihagyja. A többi ártípus, másik pénznem/projekt és a publikált árlisták nem
+változnak. Lezárt projektben, módosítási jog nélkül vagy konfigurált outlet
+hiányában a gomb nem használható. Az eredmény külön összesíti a visszaállított,
+már eleve kalkulált és kihagyott sorokat.
+
+## Szorzóeltérések színe a teljes áráttekintésben (2026-12-08)
+
+A **Teljes áráttekintés** a végleges HUF kisker szorzót (ár / bekerülési érték),
+a devizás normál kisker **Végleges országszorzó** értékét és a nagyker
+**Bruttó kisker / ár** szorzóját az adott árlista mentett kalkulációs
+szorzóparaméterével hasonlítja össze. Nem a kerekített kalkulált árhoz mérjük:
+már önmagában a kerekítés is okozhat eltérést, manuális ár nélkül.
+
+- **Piros, lefelé nyíl:** a végleges szorzó kisebb a paraméternél.
+- **Zöld, felfelé nyíl:** a végleges szorzó nagyobb a paraméternél.
+- Egyezés, hiányzó adat vagy nem pozitív paraméter esetén nincs jelölés.
+
+Az összehasonlítás hat tizedesre történik, a paraméter tárolási pontosságán,
+függetlenül a felhasználó által beállított megjelenítési tizedesjegyektől.
+A tooltip mutatja a végleges értéket és a mentett paramétert. A kézi és
+megtartott jóváhagyott árak hatása is megjelenik; a paraméter oszlopát nem kell
+bekapcsolni ehhez. Több árprojektnél minden sor saját paraméterét használjuk.
+
+Az Excel-exportban ugyanezek a szorzócellák piros/zöld betűszínnel szerepelnek,
+számként, a látható oszlopok sorrendjével és tizedesformátumával. A nyíl nem
+kerül a számcellába. Más mezők és más adminlisták színezése nem változik.
+A színképzés nem kér újra rekordokat, az export nem futtat külön színező SQL-t.
+Nincs újraszámítás, publikáltár-változás, migráció vagy frontendbuild.
+
+A teljes áttekintés minden **Végleges [pénznem]** eladásiár-oszlopa halvány
+borostyánsárga hátteret kap, a fejlécben és a sorokban egyaránt. Sötét témában
+sötétebb árnyalat őrzi meg az olvashatóságot. Ez a kisker, nagyker, disztribútor
+és outlet végleges árait jelöli, nem a kalkulált vagy bekerülésiár-oszlopot.
+Az Excelben is megmarad a háttér, az üres áraknál is; a szorzók piros/zöld
+betűszínét és az értékek számformátumát nem írja felül.
+
 ## Katalógus szerinti sorrendoszlopok
 
 Minden termékszintű árképzési listában szerepel a **Katalóguscsoport sorrend**

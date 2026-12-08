@@ -193,16 +193,24 @@ class OutletCalculationTest extends TestCase
         $this->assertSame('approved', $this->source()->status);
     }
 
-    public function test_source_parameter_and_rounding_changes_preserve_prices_and_require_review(): void
+    public function test_source_parameter_and_rounding_changes_replace_non_manual_outlets_and_reset_approval(): void
     {
         $this->calculate();
         app(OutletPriceReviewService::class)->approveCurrentPrice($this->row());
         app(RetailPriceReviewService::class)->setManualPrice($this->source(), 1800);
         $this->assertTrue($this->row()->requires_review);
         $this->calculate();
-        $this->assertSame('1590.0000', $this->row()->final_price);
+        $this->assertSame('1390.0000', $this->row()->final_price);
         $this->assertSame('1390.0000', $this->row()->calculated_price);
-        $this->assertFalse($this->row()->outletDiscountIsSufficient());
+        $this->assertTrue($this->row()->outletDiscountIsSufficient());
+        $this->assertFalse($this->row()->requires_review);
+        $this->assertNull($this->row()->retained_price);
+        $this->assertNull($this->row()->approved_by);
+        $this->assertNull($this->row()->approved_at);
+        $this->assertNull($this->row()->reviewed_by);
+        $this->assertNull($this->row()->reviewed_at);
+        $this->assertSame('calculated', $this->row()->status);
+        $this->assertArrayNotHasKey('approval', $this->row()->calculation_snapshot);
         app(OutletPriceReviewService::class)->acceptCalculatedPrice($this->row());
         $this->assertFalse($this->row()->requires_review);
         $this->discount->update(['value' => 25]);
@@ -211,6 +219,199 @@ class OutletCalculationTest extends TestCase
         app(OutletPriceReviewService::class)->acceptCalculatedPrice($this->row());
         $this->rounding->update(['adjustment' => -20]);
         $this->assertTrue($this->row()->requires_review);
+        $result = $this->calculate();
+        $this->assertSame(1, $result['replaced_non_manual']);
+        $this->assertSame('1280.0000', $this->row()->final_price);
+        $this->assertSame($this->row()->calculated_price, $this->row()->final_price);
+        $this->assertEqualsWithDelta((1 - 1280 / 1800) * 100, $this->row()->actual_outlet_discount, .000001);
+        $this->assertDatabaseCount('price_list_items', 0);
+    }
+
+    public function test_unchanged_outlet_recalculation_keeps_existing_approval(): void
+    {
+        $this->calculate();
+        app(OutletPriceReviewService::class)->approveCurrentPrice($this->row());
+        $before = $this->row();
+        $result = $this->calculate();
+        $this->assertSame(0, $result['replaced_non_manual']);
+        $after = $this->row();
+        $this->assertSame('approved', $after->status);
+        $this->assertEquals($before->approved_at, $after->approved_at);
+        $this->assertSame($before->calculation_snapshot['approval'], $after->calculation_snapshot['approval']);
+        $this->assertSame($before->final_price, $after->final_price);
+        $this->assertFalse($after->requires_review);
+    }
+
+    public function test_changed_rounding_resets_approval_even_if_the_calculated_amount_stays_the_same(): void
+    {
+        $this->calculate();
+        app(OutletPriceReviewService::class)->approveCurrentPrice($this->row());
+        $this->rounding->update(['mode' => 'nearest']);
+        $result = $this->calculate();
+        $this->assertSame(1, $result['replaced_non_manual']);
+        $this->assertSame('1590.0000', $this->row()->final_price);
+        $this->assertSame('calculated', $this->row()->status);
+        $this->assertNull($this->row()->approved_at);
+    }
+
+    public function test_reset_outlet_button_clears_manual_and_retained_values_without_approval_or_other_price_changes(): void
+    {
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $review->approveCurrentPrice($this->row());
+        $this->row()->update(['retained_price' => 1490]);
+        $sourceBefore = $this->source()->getAttributes();
+        $page = Livewire::test(PricingHufRetailCalculations::class)->assertActionVisible('resetOutletToCalculated');
+        $page->mountAction('resetOutletToCalculated')->assertActionMounted('resetOutletToCalculated');
+        $this->assertSame('1500.0000', $this->row()->final_price);
+        $page->callMountedAction()->assertHasNoErrors();
+        $row = $this->row();
+        $this->assertSame('1590.0000', $row->final_price);
+        $this->assertNull($row->manual_price);
+        $this->assertNull($row->retained_price);
+        $this->assertSame('calculated', $row->status);
+        $this->assertFalse($row->requires_review);
+        $this->assertNull($row->approved_at);
+        $this->assertNull($row->reviewed_at);
+        $this->assertArrayNotHasKey('approval', $row->calculation_snapshot);
+        $this->assertSame($sourceBefore, $this->source()->getAttributes());
+        $this->assertDatabaseCount('price_list_items', 0);
+        $result = $review->resetProjectToCalculated($this->project, 'HUF');
+        $this->assertSame(['reset' => 0, 'unchanged' => 1, 'skipped' => 0, 'reasons' => []], $result);
+    }
+
+    public function test_reset_outlet_button_is_scoped_to_current_currency_and_project(): void
+    {
+        [$retail, $outlet] = $this->createCzechOutlet();
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $czkRow = PricingCalculationRow::where('price_list_id', $outlet->id)->firstOrFail();
+        $review->setManualPrice($czkRow, 90.5);
+        $other = PricingProject::create(['season_id' => $this->project->season_id, 'name' => 'Másik projekt', 'status' => 'active', 'active' => true]);
+        $otherRow = $this->row()->replicate();
+        $otherRow->pricing_project_id = $other->id;
+        $otherRow->manual_price = 1400;
+        $otherRow->save();
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectPricingProject', $this->project->id)
+            ->assertActionHidden('resetOutletToCalculated')->call('selectRetailCurrency', 'CZK')
+            ->assertActionVisible('resetOutletToCalculated');
+        $page->callAction('resetOutletToCalculated')->assertHasNoErrors();
+        $this->assertSame('95.0000', $czkRow->refresh()->final_price);
+        $this->assertNull($czkRow->manual_price);
+        $this->assertSame('1500.0000', $this->row()->manual_price);
+        $this->assertSame('1400.0000', $otherRow->refresh()->manual_price);
+        $this->project->update(['status' => 'closed']);
+        $page->call('setPricingArchive', true)->assertActionHidden('resetOutletToCalculated');
+    }
+
+    public function test_reset_outlet_skips_stale_calculation_without_clearing_manual_price_or_approval(): void
+    {
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $review->approveCurrentPrice($this->row());
+        $this->rounding->update(['adjustment' => -20]);
+        $before = $this->row()->getAttributes();
+        $result = $review->resetProjectToCalculated($this->project, 'HUF');
+        $this->assertSame(1, $result['skipped']);
+        $this->assertSame(0, $result['reset']);
+        $this->assertNotEmpty($result['reasons']);
+        $this->assertSame($before, $this->row()->getAttributes());
+        $this->calculate();
+        $this->assertSame(1, $review->resetProjectToCalculated($this->project, 'HUF')['reset']);
+        $this->assertSame('1580.0000', $this->row()->final_price);
+        $this->assertSame('calculated', $this->row()->status);
+        $this->assertNull($this->row()->manual_price);
+    }
+
+    public function test_reset_outlet_service_rejects_closed_projects_and_keeps_prices(): void
+    {
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $this->project->update(['status' => 'closed']);
+        try {
+            $review->resetProjectToCalculated($this->project, 'HUF');
+            $this->fail('A closed project must not be reset.');
+        } catch (DomainException $exception) {
+            $this->assertStringContainsString('Lezárt árprojekt', $exception->getMessage());
+        }
+        $this->assertSame('1500.0000', $this->row()->manual_price);
+    }
+
+    public function test_reset_outlet_service_requires_update_permission(): void
+    {
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $this->actingAs(User::factory()->create());
+        try {
+            $review->resetProjectToCalculated($this->project, 'HUF');
+            $this->fail('A user without update permission must not reset outlet prices.');
+        } catch (AuthorizationException $exception) {
+            $this->assertTrue(true);
+        }
+        $this->assertSame('1500.0000', $this->row()->manual_price);
+    }
+
+    public function test_manual_outlet_price_survives_rounding_changes_and_is_marked_for_review(): void
+    {
+        $this->calculate();
+        $review = app(OutletPriceReviewService::class);
+        $review->setManualPrice($this->row(), 1500);
+        $review->approveCurrentPrice($this->row());
+        $approval = $this->row()->calculation_snapshot['approval'];
+        $this->rounding->update(['adjustment' => -20]);
+        $result = $this->calculate();
+        $this->assertSame(0, $result['replaced_non_manual']);
+        $this->assertSame(1, $result['manual_preserved']);
+        $this->assertSame('1580.0000', $this->row()->calculated_price);
+        $this->assertSame('1500.0000', $this->row()->manual_price);
+        $this->assertSame('1500.0000', $this->row()->final_price);
+        $this->assertSame('modified_approved', $this->row()->status);
+        $this->assertTrue($this->row()->requires_review);
+        $this->assertSame($approval, $this->row()->calculation_snapshot['approval']);
+        $this->assertEqualsWithDelta((1 - 1500 / 1990) * 100, $this->row()->actual_outlet_discount, .000001);
+    }
+
+    public function test_previously_retained_non_manual_outlet_price_is_replaced_on_recalculation(): void
+    {
+        $this->calculate();
+        app(OutletPriceReviewService::class)->approveCurrentPrice($this->row());
+        $this->row()->update(['retained_price' => 1490, 'requires_review' => true]);
+        $result = $this->calculate();
+        $this->assertSame(1, $result['replaced_non_manual']);
+        $this->assertNull($this->row()->retained_price);
+        $this->assertNull($this->row()->manual_price);
+        $this->assertSame('1590.0000', $this->row()->final_price);
+        $this->assertSame('calculated', $this->row()->status);
+        $this->assertFalse($this->row()->requires_review);
+        $this->assertArrayNotHasKey('approval', $this->row()->calculation_snapshot);
+    }
+
+    public function test_czk_rounding_recalculation_updates_final_price_and_discount_on_the_page(): void
+    {
+        [$retail, $outlet] = $this->createCzechOutlet();
+        $row = PricingCalculationRow::where('price_list_id', $outlet->id)->firstOrFail();
+        app(OutletPriceReviewService::class)->approveCurrentPrice($row);
+        PricingRoundingRule::where('price_list_id', $outlet->id)->firstOrFail()->update(['round_to' => 10, 'adjustment' => -1]);
+        $page = Livewire::test(PricingForeignRetailCalculations::class)->call('selectRetailCurrency', 'CZK');
+        $page->callAction('calculateOutlet')->assertHasNoErrors();
+        $row->refresh();
+        $this->assertSame('89.0000', $row->calculated_price);
+        $this->assertSame('89.0000', $row->final_price);
+        $this->assertSame('calculated', $row->status);
+        $this->assertNull($row->retained_price);
+        $this->assertEqualsWithDelta((1 - 89 / 136) * 100, $row->actual_outlet_discount, .000001);
+        $source = $page->instance()->getTableRecords()->first();
+        $final = $page->instance()->getTable()->getColumn('outlet_'.$outlet->id.'_final_price')->record($source);
+        $discount = $page->instance()->getTable()->getColumn('outlet_'.$outlet->id.'_actual_discount')->record($source);
+        $this->assertEquals(89, $final->getState());
+        $this->assertEqualsWithDelta($row->actual_outlet_discount, $discount->getState(), .000001);
+        $notice = collect(session('filament.claimed_notifications', []))->last();
+        $this->assertStringContainsString('új jóváhagyás szükséges): 1', $notice['body']);
     }
 
     public function test_invalid_discount_and_missing_rounding_are_logged_without_overwriting_existing_price(): void
@@ -421,6 +622,8 @@ class OutletCalculationTest extends TestCase
         ]));
         $this->actingAs($reader);
         $page = Livewire::test(PricingHufRetailCalculations::class)->assertSuccessful();
+        $page->assertActionHidden('resetOutletToCalculated')
+            ->mountAction('resetOutletToCalculated')->assertActionNotMounted();
         $this->assertSame([['action' => 'pricingDetails', 'label' => 'Részletek']], $page->instance()->pricingRowOperations($this->source()));
         $column = $page->instance()->getTable()->getColumn('outlet_'.$this->outlet->id.'_manual_price')->record($this->source());
         $this->assertSame('false', $column->getExtraCellAttributes()['data-pricing-editable']);

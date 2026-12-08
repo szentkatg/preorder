@@ -45,7 +45,8 @@ class OutletCalculationService
             if ($lists->isEmpty()) {
                 throw new DomainException('Nincs aktív outlet árlista és a pénznemhez rendelt outlet kedvezmény paraméter.');
             }
-            $result = ['run_id' => (string) Str::uuid(), 'created' => 0, 'updated' => 0, 'skipped' => 0, 'requires_review' => 0, 'below_minimum' => 0];
+            $result = ['run_id' => (string) Str::uuid(), 'created' => 0, 'updated' => 0, 'skipped' => 0, 'requires_review' => 0, 'below_minimum' => 0,
+                'replaced_non_manual' => 0, 'manual_preserved' => 0];
             foreach ($lists as $list) {
                 if (! $list->sourceRetailPriceList?->active || $list->sourceRetailPriceList->type !== 'retail'
                     || $list->sourceRetailPriceList->currency_id != $list->currency_id) {
@@ -75,7 +76,9 @@ class OutletCalculationService
                     $saved = $this->writer->save($project, $source, $list, $calculation, $this->calculator, $result['run_id']);
                     $result[$saved['created'] ? 'created' : 'updated']++;
                     $result['requires_review'] += (int) $saved['requires_review'];
+                    $result['replaced_non_manual'] += (int) $saved['replaced_non_manual'];
                     $row = $source->outletRows()->where('price_list_id', $list->id)->firstOrFail();
+                    $result['manual_preserved'] += (int) ($row->manual_price !== null);
                     $result['below_minimum'] += (int) ! $row->outletDiscountIsSufficient();
                 }
             }

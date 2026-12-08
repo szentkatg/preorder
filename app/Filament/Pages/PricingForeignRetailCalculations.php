@@ -77,7 +77,7 @@ class PricingForeignRetailCalculations extends PricingHufRetailCalculations
 
     protected function getHeaderActions(): array
     {
-        return [CalculateForeignRetailAction::make(), CalculateForeignRetailAction::make(all: true), $this->importForeignRetailClipboardAction(), $this->calculateOutletAction(), $this->pricingDecimalPlacesAction(),
+        return [CalculateForeignRetailAction::make(), CalculateForeignRetailAction::make(all: true), $this->importForeignRetailClipboardAction(), $this->calculateOutletAction(), $this->resetOutletToCalculatedAction(), $this->pricingDecimalPlacesAction(),
             Action::make('priceDistribution')->label('Áreloszlás főcsoportonként')->icon('heroicon-o-chart-bar')
                 ->url(fn () => PricingForeignRetailPriceDistribution::getUrl(['currency' => $this->retailCurrencyCode()]))];
     }

@@ -21,7 +21,19 @@ class DerivedPriceRowWriter
             'currency_id' => $list->currency_id, 'status' => PricingCalculationRow::STATUS_CALCULATED]);
         $previous = $row->calculation_snapshot ?? [];
         $protected = $row->manual_price !== null || $row->retained_price !== null || $row->status !== PricingCalculationRow::STATUS_CALCULATED;
-        if (! $created && $protected && ($row->requires_review || $calculator->inputsChanged($row, $calculation))) {
+        $changed = ! $created && $protected && ($row->requires_review || $calculator->inputsChanged($row, $calculation));
+        // Outlet recalculation applies the new calculation unless the user entered
+        // a manual price. Other derived price types keep their approval protection.
+        $replaceNonManualOutlet = ! $created && $list->type === PricingCalculationRow::TYPE_OUTLET
+            && $row->manual_price === null && ($row->retained_price !== null || $changed);
+        if ($replaceNonManualOutlet) {
+            $row->retained_price = null;
+            $row->requires_review = false;
+            $row->status = PricingCalculationRow::STATUS_CALCULATED;
+            $row->reviewed_by = $row->approved_by = null;
+            $row->reviewed_at = $row->approved_at = null;
+            unset($previous['approval']);
+        } elseif ($changed) {
             if ($row->manual_price === null && $row->retained_price === null) {
                 $row->retained_price = $row->final_price;
             }
@@ -38,6 +50,6 @@ class DerivedPriceRowWriter
         }
         $row->save();
 
-        return ['created' => $created, 'requires_review' => $row->requires_review];
+        return ['created' => $created, 'requires_review' => $row->requires_review, 'replaced_non_manual' => $replaceNonManualOutlet];
     }
 }

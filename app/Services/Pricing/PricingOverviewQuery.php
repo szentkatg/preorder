@@ -43,7 +43,7 @@ class PricingOverviewQuery
         if ($list->type === 'outlet') {
             $values['outlet_discount'] = ['Végleges outlet kedvezmény %', 'CASE WHEN '.$retail.' > 0 THEN (1.0 - 1.0 * overview_price.final_price / '.$retail.') * 100 ELSE NULL END'];
         } elseif ($list->type !== 'retail') {
-            $values['retail_ratio'] = ['Bruttó kisker / ár', $retail.' / NULLIF(overview_price.final_price, 0)'];
+            $values['retail_ratio'] = ['Bruttó kisker / ár', '1.0 * '.$retail.' / NULLIF(overview_price.final_price, 0)'];
         }
         if ($list->type === 'distributor') {
             $values['wholesale_ratio'] = ['Nettó nagyker / ár', $wholesale.' / NULLIF(overview_price.final_price, 0)'];
@@ -55,6 +55,10 @@ class PricingOverviewQuery
         foreach ($values as $key => [$label, $sql]) {
             $result['overview_'.$list->id.'_'.$key] = ['label' => $list->code.' – '.$label, 'kind' => $key,
                 'query' => (clone $base)->selectRaw($sql)];
+            if (($list->type === 'retail' && ($list->currency->code === 'HUF' ? $key === 'cost_ratio' : $key === 'country_multiplier'))
+                || ($list->type === 'wholesale' && $key === 'retail_ratio')) {
+                $result['overview_'.$list->id.'_'.$key]['comparison_parameter'] = 'overview_'.$list->id.'_parameter';
+            }
             if ($key === 'target_purchase_price') {
                 // Keep the currency and original offer of the retail snapshot, even
                 // when costs have since changed and retail is awaiting review.

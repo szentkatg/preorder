@@ -54,10 +54,12 @@ trait HasOutletPricing
         return Action::make('calculateOutlet')->label('Outlet árak újraszámítása')->requiresConfirmation()
             ->visible(fn () => $this->canChangeOutletPrices() && Gate::allows('create', PricingCalculationRow::class) && Gate::allows('update', $this->pricingSelectedProject))
             ->authorize(fn () => $this->canChangeOutletPrices() && Gate::allows('create', PricingCalculationRow::class) && Gate::allows('update', $this->pricingSelectedProject))
-            ->modalDescription('Az aktuális pénznem összes konfigurált outlet árlistáját újraszámítjuk. A jóváhagyott és manuális árakat megtartjuk; a minimum alatti kedvezmény nem hagyható jóvá.')
+            ->modalDescription('Az aktuális pénznem összes konfigurált outlet árlistáját újraszámítjuk. Változott kalkulációnál a nem kézi árak helyett az új kalkulált ár lesz a végleges, és új jóváhagyás szükséges. A manuális árakat megtartjuk. A minimum alatti kedvezmény nem hagyható jóvá.')
             ->action(fn () => $this->performPricingGridChange(function (): void {
                 $result = app(OutletCalculationService::class)->recalculate($this->pricingSelectedProject, $this->retailCurrencyCode());
-                $notice = Notification::make()->title('Outlet kalkuláció kész')->body('Új: '.$result['created'].', frissített: '.$result['updated'].', kihagyott: '.$result['skipped'].', minimum alatti kedvezmény: '.$result['below_minimum'].'.');
+                $notice = Notification::make()->title('Outlet kalkuláció kész')->body('Új: '.$result['created'].', frissített: '.$result['updated']
+                    .', új kalkulált árra állítva (új jóváhagyás szükséges): '.$result['replaced_non_manual']
+                    .', kézi ár megtartva: '.$result['manual_preserved'].', kihagyott: '.$result['skipped'].', minimum alatti kedvezmény: '.$result['below_minimum'].'.');
                 ($result['skipped'] || $result['below_minimum'] ? $notice->warning() : $notice->success())->send();
             }));
     }
@@ -66,6 +68,23 @@ trait HasOutletPricing
     {
         return static::canAccess() && $this->pricingWorkspaceIsEditable() && $this->outletPriceLists->isNotEmpty()
             && Gate::allows('update', new PricingCalculationRow);
+    }
+
+    public function resetOutletToCalculatedAction(): Action
+    {
+        return Action::make('resetOutletToCalculated')->label('Outlet árak visszaállítása kalkuláltra')->color('gray')
+            ->icon('heroicon-o-arrow-uturn-left')->requiresConfirmation()
+            ->visible(fn () => $this->canChangeOutletPrices() && Gate::allows('update', $this->pricingSelectedProject))
+            ->authorize(fn () => $this->canChangeOutletPrices() && Gate::allows('update', $this->pricingSelectedProject))
+            ->modalDescription('Csak az aktuális árprojekt és pénznem konfigurált outlet árait állítjuk vissza. A manuális és megtartott árak, valamint a jóváhagyások törlődnek; a végleges ár a kalkulált lesz. Új jóváhagyás szükséges. Nem számol újra és nem módosít más ártípust vagy publikált árlistát. Az elavult/hiányzó kalkulációkat kihagyjuk: előbb outlet újraszámítás szükséges.')
+            ->modalSubmitActionLabel('Outlet árak visszaállítása')
+            ->action(fn () => $this->performPricingGridChange(function (): void {
+                $result = app(OutletPriceReviewService::class)->resetProjectToCalculated($this->pricingSelectedProject, $this->retailCurrencyCode());
+                $notice = Notification::make()->title('Outlet árak visszaállítása kész')
+                    ->body('Visszaállítva: '.$result['reset'].', már kalkulált: '.$result['unchanged'].', kihagyott: '.$result['skipped']
+                        .'. A visszaállított árak új jóváhagyást igényelnek. '.implode(' ', array_keys($result['reasons'])));
+                ($result['skipped'] ? $notice->warning() : $notice->success())->send();
+            }));
     }
 
     public function pricingOutletApproveAction(): Action

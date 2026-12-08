@@ -21,6 +21,13 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
+use Maatwebsite\Excel\Excel as ExcelWriter;
+use Maatwebsite\Excel\Facades\Excel;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -89,6 +96,172 @@ class PricingOverviewExpansionTest extends TestCase
     private function field(string $key, string $suffix): string
     {
         return 'overview_'.$this->lists[$key]->id.'_'.$suffix;
+    }
+
+    public function test_final_selling_price_columns_have_a_distinct_background_including_empty_prices(): void
+    {
+        $this->rows['oc']->delete();
+        $page = Livewire::test(PricingProductOverview::class)->assertSeeHtml('data-pricing-final-price');
+        $record = $page->instance()->getFilteredTableQuery()->sole();
+        foreach (array_keys($this->lists) as $key) {
+            $column = $page->instance()->getTable()->getColumn($this->field($key, 'price'))->record($record);
+            $this->assertTrue($column->getExtraHeaderAttributes()['data-pricing-final-price']);
+            $this->assertTrue($column->getExtraCellAttributes()['data-pricing-final-price']);
+            $this->assertSame('FEF3C7', $column->getExtraAttributes()['data-admin-export-fill']);
+        }
+        foreach ([$this->field('rh', 'calculated_price'), $this->field('rh', 'parameter'), 'final_price'] as $name) {
+            $this->assertArrayNotHasKey('data-admin-export-fill', $page->instance()->getTable()->getColumn($name)->getExtraAttributes());
+        }
+        $names = [$this->field('rc', 'country_multiplier'), $this->field('rh', 'price'), $this->field('rc', 'price'),
+            $this->field('oc', 'price'), 'product.model_code'];
+        $columns = array_map(fn ($name) => $page->instance()->getTable()->getColumn($name), $names);
+        $query = $page->instance()->getTableQueryForExport();
+        $export = new AdminTableExport($query, $columns);
+        $path = tempnam(sys_get_temp_dir(), 'pricing-overview-background-');
+        $previousBinder = Cell::getValueBinder();
+        try {
+            file_put_contents($path, Excel::raw($export, ExcelWriter::XLSX));
+            Cell::setValueBinder(new DefaultValueBinder);
+            $workbook = IOFactory::load($path);
+            $sheet = $workbook->getActiveSheet();
+            foreach (['B', 'C', 'D'] as $letter) {
+                foreach ([1, 2] as $row) {
+                    $this->assertSame(Fill::FILL_SOLID, $sheet->getStyle($letter.$row)->getFill()->getFillType());
+                    $this->assertSame('FEF3C7', $sheet->getStyle($letter.$row)->getFill()->getStartColor()->getRGB());
+                }
+            }
+            $this->assertSame(Fill::FILL_NONE, $sheet->getStyle('A2')->getFill()->getFillType());
+            $this->assertSame('16A34A', $sheet->getStyle('A2')->getFont()->getColor()->getRGB());
+            $this->assertSame(DataType::TYPE_NUMERIC, $sheet->getCell('B2')->getDataType());
+            $this->assertEquals(4000, $sheet->getCell('B2')->getValue());
+            $this->assertNull($sheet->getCell('D2')->getValue());
+            $this->assertSame('NEW27', $sheet->getCell('E2')->getValue());
+            $this->assertSame(2, $sheet->getHighestRow());
+            $workbook->disconnectWorksheets();
+        } finally {
+            Cell::setValueBinder($previousBinder);
+            unlink($path);
+        }
+    }
+
+    public function test_final_multiplier_colors_compare_with_the_saved_parameter_including_rounding(): void
+    {
+        // A rounded calculation can deviate even with no manual price at all.
+        $this->rows['rh']->update(['calculated_price' => 3990, 'multiplier' => 4]);
+        $this->rows['rc']->update(['calculated_price' => 274, 'multiplier' => 1.1]);
+        $this->rows['rp']->update(['retained_price' => 69.99, 'multiplier' => 1.13]);
+        $this->rows['re']->update(['manual_price' => 11, 'multiplier' => 1.1]);
+        $this->rows['wh']->update(['manual_price' => 2100, 'multiplier' => 2]);
+        $this->rows['we']->update(['retained_price' => 5, 'multiplier' => 2]);
+        $page = Livewire::test(PricingProductOverview::class);
+        $record = $page->instance()->getFilteredTableQuery()->sole();
+        foreach (['rh' => ['cost_ratio', 'danger'], 'rc' => ['country_multiplier', 'danger'],
+            'rp' => ['country_multiplier', 'success'], 're' => ['country_multiplier', null],
+            'wh' => ['retail_ratio', 'danger'], 'we' => ['retail_ratio', 'success']] as $key => [$suffix, $color]) {
+            $column = $page->instance()->getTable()->getColumn($this->field($key, $suffix))->record($record);
+            $this->assertSame($color, $column->getColor($column->getState()), $key);
+            $this->assertSame(match ($color) {
+                'danger' => 'heroicon-o-arrow-down', 'success' => 'heroicon-o-arrow-up', default => null,
+            }, $column->getIcon($column->getState()));
+            $this->assertTrue($column->getExtraAttributes()['data-admin-export-color']);
+            $this->assertStringContainsString('mentett kalkulációs paraméter', $column->getTooltip());
+        }
+        // Personal display precision cannot change the comparison.
+        $page->call('savePricingDecimalPlaces', [$this->field('rc', 'country_multiplier') => 0]);
+        $column = $page->instance()->getTable()->getColumn($this->field('rc', 'country_multiplier'))->record($record);
+        $this->assertSame('danger', $column->getColor($column->getState()));
+        foreach (['oc' => 'cost_ratio', 'de' => 'retail_ratio', 'rc' => 'cost_ratio'] as $key => $suffix) {
+            $column = $page->instance()->getTable()->getColumn($this->field($key, $suffix))->record($record);
+            $this->assertArrayNotHasKey('data-admin-export-color', $column->getExtraAttributes());
+        }
+    }
+
+    public function test_missing_parameter_or_zero_base_does_not_get_a_comparison_color(): void
+    {
+        $this->rows['rc']->update(['base_price' => 0]);
+        $this->rows['rh']->update(['multiplier' => null]);
+        $this->rows['wh']->update(['multiplier' => 0]);
+        $page = Livewire::test(PricingProductOverview::class);
+        $row = $page->instance()->getFilteredTableQuery()->sole();
+        foreach (['rh' => 'cost_ratio', 'rc' => 'country_multiplier', 'wh' => 'retail_ratio'] as $key => $suffix) {
+            $column = $page->instance()->getTable()->getColumn($this->field($key, $suffix))->record($row);
+            $this->assertNull($column->getColor($column->getState()));
+            $this->assertNull($column->getIcon($column->getState()));
+        }
+        $this->rows['rc']->delete();
+        $column = $page->instance()->getTable()->getColumn($this->field('rc', 'country_multiplier'))
+            ->record($page->instance()->getFilteredTableQuery()->sole());
+        $column->clearCachedState();
+        $this->assertNull($column->getColor($column->getState()));
+    }
+
+    public function test_multiplier_colors_use_each_rows_own_project_parameter(): void
+    {
+        [$second, $cost] = $this->secondProject();
+        PricingCalculationRow::where('pricing_project_id', $second->id)->where('price_type', 'retail')
+            ->update(['base_price' => 2000, 'multiplier' => 3.5]);
+        $this->rows['rh']->update(['manual_price' => 4490]);
+        $page = Livewire::test(PricingProductOverview::class)->call('selectPricingProjects', [$this->project->id, $second->id]);
+        $rows = $page->instance()->getFilteredTableQuery()->get()->keyBy('pricing_project_id');
+        $column = $page->instance()->getTable()->getColumn($this->field('rh', 'cost_ratio'));
+        foreach ([$this->project->id => 'success', $second->id => 'danger'] as $projectId => $color) {
+            $column->record($rows[$projectId]);
+            $column->clearCachedState();
+            $this->assertSame($color, $column->getColor($column->getState()));
+        }
+    }
+
+    public function test_saved_xlsx_keeps_multiplier_font_colors_numeric_values_and_visible_column_order(): void
+    {
+        $this->rows['rh']->update(['calculated_price' => 3990, 'multiplier' => 4]);
+        $this->rows['rc']->update(['manual_price' => 300, 'multiplier' => 1.1]);
+        $this->rows['wh']->update(['manual_price' => 1900, 'multiplier' => 2]);
+        $this->rows['rp']->update(['multiplier' => null]);
+        $page = Livewire::test(PricingProductOverview::class);
+        $names = [$this->field('wh', 'retail_ratio'), $this->field('rh', 'cost_ratio'), $this->field('rc', 'country_multiplier'),
+            'product.model_code', $this->field('rp', 'country_multiplier')];
+        $page->call('savePricingDecimalPlaces', [$names[0] => 4, $names[1] => 3, $names[2] => 2]);
+        $state = collect($page->instance()->tableColumns)->map(function ($column) use ($names) {
+            $column['isToggled'] = in_array($column['name'], $names, true);
+
+            return $column;
+        })->sortBy(fn ($column) => array_search($column['name'], $names, true) === false ? 100 : array_search($column['name'], $names, true))->values()->all();
+        $page->call('applyTableColumnManager', $state, true)->assertHasNoErrors();
+        $columns = array_values($page->instance()->getTable()->getVisibleColumns());
+        $this->assertSame($names, array_map(fn ($column) => $column->getName(), $columns));
+        $query = $page->instance()->getTableQueryForExport();
+        $export = new AdminTableExport($query, $columns, $page->instance()->pricingDecimalExportFormats($columns));
+        // Mapping for a preview must not shift colors in the subsequent workbook.
+        $export->map($query->sole());
+        $path = tempnam(sys_get_temp_dir(), 'pricing-overview-colors-');
+        $previousBinder = Cell::getValueBinder();
+        try {
+            file_put_contents($path, Excel::raw($export, ExcelWriter::XLSX));
+            Cell::setValueBinder(new DefaultValueBinder);
+            $workbook = IOFactory::load($path);
+            $sheet = $workbook->getActiveSheet();
+            $this->assertSame(2, $sheet->getHighestRow());
+            $this->assertSame('E', $sheet->getHighestColumn());
+            foreach (['A2' => '16A34A', 'B2' => 'DC2626', 'C2' => '16A34A'] as $cell => $color) {
+                $this->assertSame($color, $sheet->getStyle($cell)->getFont()->getColor()->getRGB());
+                $this->assertSame(DataType::TYPE_NUMERIC, $sheet->getCell($cell)->getDataType());
+            }
+            $this->assertEqualsWithDelta(3990 / 1900, $sheet->getCell('A2')->getValue(), .000001);
+            $this->assertEquals(3.99, $sheet->getCell('B2')->getValue());
+            $this->assertEquals(1.2, $sheet->getCell('C2')->getValue());
+            $this->assertSame('NEW27', $sheet->getCell('D2')->getValue());
+            $this->assertSame(DataType::TYPE_STRING, $sheet->getCell('D2')->getDataType());
+            $this->assertSame('000000', $sheet->getStyle('E2')->getFont()->getColor()->getRGB());
+            $this->assertSame('000000', $sheet->getStyle('A1')->getFont()->getColor()->getRGB());
+            $this->assertSame('#,##0.0000', $sheet->getStyle('A2')->getNumberFormat()->getFormatCode());
+            $this->assertSame('#,##0.000', $sheet->getStyle('B2')->getNumberFormat()->getFormatCode());
+            // Reusing the export must start again at the first data row.
+            $this->assertNotEmpty(Excel::raw($export, ExcelWriter::XLSX));
+            $workbook->disconnectWorksheets();
+        } finally {
+            Cell::setValueBinder($previousBinder);
+            unlink($path);
+        }
     }
 
     public function test_overview_has_published_previous_prices_for_every_type_and_currency(): void

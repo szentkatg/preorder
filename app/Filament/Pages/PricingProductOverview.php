@@ -8,6 +8,7 @@ use App\Filament\Support\Concerns\HasPricingTablePreferences;
 use App\Filament\Support\Concerns\HasProductPricingEditor;
 use App\Filament\Support\PricingGrid;
 use App\Filament\Support\PricingHistoricalColumns;
+use App\Filament\Support\PricingMultiplierComparison;
 use App\Models\AdminUiPreference;
 use App\Models\PriceList;
 use App\Models\PricingCalculationRow;
@@ -266,6 +267,20 @@ class PricingProductOverview extends Page implements HasTable
                 if ($definition['kind'] === 'previous_price') {
                     $column->tooltip('Azonos árlista korábbi mentett ára; saját szezon szerinti termékpárosítás. Hiány esetén még egy korábbi azonos típusú szezon, kézi párosításnál nincs tartalék keresés.');
                 }
+            }
+            if ($parameter = $definition['comparison_parameter'] ?? null) {
+                $comparisonColor = fn (PricingCalculationRow $record) => PricingMultiplierComparison::color($record->{$name}, $record->{$parameter});
+                $column->color($comparisonColor)->iconColor($comparisonColor)
+                    ->icon(fn (PricingCalculationRow $record) => PricingMultiplierComparison::icon($record->{$name}, $record->{$parameter}))
+                    ->extraAttributes(['data-admin-export-color' => true], merge: true)
+                    ->tooltip(fn (PricingCalculationRow $record) => 'Végleges szorzó: '.$this->formatPricingDecimal($record->{$name}, $name, 6)
+                        .'; mentett kalkulációs paraméter: '.$this->formatPricingDecimal($record->{$parameter}, $parameter, 6)
+                        .'. Piros/lefelé: kisebb, zöld/felfelé: nagyobb a paraméternél. Egyezés vagy hiányzó adat esetén nincs jelölés.');
+            }
+            if ($definition['kind'] === 'price') {
+                $column->extraHeaderAttributes(['data-pricing-final-price' => true], merge: true)
+                    ->extraCellAttributes(['data-pricing-final-price' => true], merge: true)
+                    ->extraAttributes(['data-admin-export-fill' => 'FEF3C7'], merge: true);
             }
             $columns[] = $column;
         }

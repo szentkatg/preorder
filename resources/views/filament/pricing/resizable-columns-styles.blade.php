@@ -1,4 +1,12 @@
 <style>
+        [data-pricing-resizable-columns] [data-pricing-final-price] {
+            background-color: #fef3c7 !important;
+        }
+
+        .dark [data-pricing-resizable-columns] [data-pricing-final-price] {
+            background-color: #493b18 !important;
+        }
+
         [data-pricing-resizable-columns] .fi-ta-table {
             width: max-content;
             min-width: 100%;
