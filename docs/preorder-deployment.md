@@ -93,6 +93,27 @@ szintetikus PDF-kiolvasással és JPEG-rendereléssel is ellenőriz. Nem hoz lé
 üzleti katalógust/terméket vagy publikált oldalképet. Ugyanazon release Resume
 esetén a `-PrepareCatalogProcessing` kapcsoló ismét szükséges.
 
+### ERP rendelés API első telepítése
+
+A `-PrepareErpOrderApi` kivétel kizárólag a SHA256-tal rögzített
+`2026_12_08_100000_create_erp_order_api_tables.php` fájlt engedi át.
+Más migráció-előkészítési kapcsolóval nem kombinálható. Nem általános
+migrációengedély, és éles környezetet nem céloz.
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode Deploy -Publish -PrepareErpOrderApi
+```
+
+Maintenance és ellenőrzött teljes mentés után csak ez az egy migráció fut.
+Az összes meglévő üzleti tábla és jogosultság-hozzárendelés változatlan marad;
+kizárólag két új web-jog (`View:ErpOrderApiSettings`, `Update:ErpOrderApiSettings`),
+egy migrációs sor, az üres `erp_order_api_attempts` tábla és az
+`erp_order_api_settings` tábla egyetlen, kikapcsolt, URL/titok nélküli kezdősora
+jelenhet meg. A health check ellenőrzi a sémát, jogosultságokat és az API
+kapcsolóját, de nem küld HTTP-kérést az ERP-nek. A Resume ugyanazt a konkrét
+kapcsolót igényli. Beállítás és külön egyeztetett próbaküldés az adminfelületen
+követheti a telepítést; titkot nem adunk meg a telepítési parancsban.
+
 ### Névvel mentett oszlopnézetek első telepítése
 
 A külön ellenőrzött `2026_12_03_100000_create_admin_column_presets_table.php`

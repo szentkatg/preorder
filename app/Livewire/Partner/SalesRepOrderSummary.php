@@ -7,6 +7,7 @@ use App\Livewire\Partner\Concerns\RequiresSelectedPartnerSeason;
 use App\Models\Order;
 use App\Models\Partner;
 use App\Models\PartnerUser;
+use App\Services\Partner\ErpOrderApiAuthorization;
 use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\OrderSubmissionService;
 use App\Services\Partner\PartnerSeasonContext;
@@ -90,6 +91,25 @@ class SalesRepOrderSummary extends Component
         $this->erpExportNote = '';
         $this->erpExportDeliveryDate = '';
         $this->showErpExportModal = true;
+    }
+
+    public function getCanSendErpApiProperty(): bool
+    {
+        return app(ErpOrderApiAuthorization::class)->adminFor(auth('partner')->user()) !== null;
+    }
+
+    public function openErpApi(): void
+    {
+        app(ErpOrderApiAuthorization::class)->authorize();
+        $orders = app(ErpOrderExportService::class)->selectedOrders($this->selectedSummaryOrderIds);
+        $this->dispatch('open-order-erp-api', orderIds: $orders->modelKeys())->to(OrderErpApiSubmission::class);
+    }
+
+    #[On('orders-erp-api-finished')]
+    public function refreshAfterErpApi(): void
+    {
+        $this->selectedSummaryOrderIds = [];
+        $this->refreshSummary();
     }
 
     public function closeErpExport(): void

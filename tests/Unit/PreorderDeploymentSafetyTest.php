@@ -213,4 +213,61 @@ class PreorderDeploymentSafetyTest extends TestCase
         $this->expectException(DomainException::class);
         preorderReleaseCheckPaths([], false, true, false, true);
     }
+
+    public function test_erp_api_preparation_requires_its_exact_flag_and_pinned_contents(): void
+    {
+        $path = preorderErpApiMigrationPath();
+        preorderErpApiMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.$path));
+        preorderReleaseCheckPaths([$path], prepareErpApi: true);
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([$path]);
+    }
+
+    public function test_erp_api_preparation_rejects_modified_migration(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderErpApiMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderErpApiMigrationPath())."\n");
+    }
+
+    public function test_erp_api_preparation_does_not_allow_other_migrations(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([preorderAuditMigrationPath()], prepareErpApi: true);
+    }
+
+    public function test_erp_api_preparation_cannot_be_combined_with_other_flags(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([], prepareCatalogGuards: true, prepareErpApi: true);
+    }
+
+    public function test_erp_api_adds_only_two_exact_permissions_and_one_migration(): void
+    {
+        preorderErpApiAddedRows('permissions', [['id' => 1], ['id' => 2, 'name' => 'View:ErpOrderApiSettings', 'guard_name' => 'web'],
+            ['id' => 3, 'name' => 'Update:ErpOrderApiSettings', 'guard_name' => 'web']], [1], 42);
+        preorderErpApiAddedRows('migrations', [['id' => 1], ['id' => 2, 'migration' => basename(preorderErpApiMigrationPath(), '.php'), 'batch' => 42]], [1], 42);
+        $this->expectException(DomainException::class);
+        preorderErpApiAddedRows('permissions', [['id' => 2, 'name' => 'View:ErpOrderApiSettings', 'guard_name' => 'web']], [], 42);
+    }
+
+    public function test_erp_api_rejects_another_migration_batch(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderErpApiAddedRows('migrations', [['id' => 1, 'migration' => basename(preorderErpApiMigrationPath(), '.php'), 'batch' => 43]], [], 42);
+    }
+
+    #[DataProvider('invalidErpApiInitialSettings')]
+    public function test_erp_api_must_start_disabled_without_endpoint_or_secret(array $overrides): void
+    {
+        $row = ['id' => 1, 'is_enabled' => 0, 'revision' => 1, 'endpoint_url' => null, 'authorization_header' => null, 'updated_by' => null];
+        preorderErpApiInitialSettingsValidate([$row]);
+        $this->expectException(DomainException::class);
+        preorderErpApiInitialSettingsValidate([array_replace($row, $overrides)]);
+    }
+
+    public static function invalidErpApiInitialSettings(): array
+    {
+        return array_map(static fn ($row) => [$row], [['is_enabled' => 1], ['endpoint_url' => 'https://erp.example.test'],
+            ['authorization_header' => 'secret'], ['revision' => 2], ['updated_by' => 1], ['id' => 2]]);
+    }
 }

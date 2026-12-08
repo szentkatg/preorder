@@ -105,6 +105,7 @@
         <livewire:partner.sales-rep-order-summary :load-on-init="$initialTab === 'summary'" />
     </section>
     <livewire:partner.order-bulk-submission />
+    <livewire:partner.order-erp-api-submission />
     <livewire:partner.order-import />
 
 </div>

@@ -52,6 +52,13 @@
                             </button>
                         @endif
 
+                        @if ($this->canSendErpApi)
+                            <button type="button" wire:click="openErpApi" wire:loading.attr="disabled" @disabled(count($selectedSummaryOrderIds) === 0)
+                                class="rounded bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600 disabled:opacity-50">
+                                {{ __('partner.erp_api_send_selected') }}
+                            </button>
+                        @endif
+
                         @if ($this->canExportErp)
                             <a
                                 href="{{ route('partner.order-coverage', ['locale' => app()->getLocale()]) }}"

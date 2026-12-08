@@ -1,5 +1,8 @@
 # Kijelölt rendelések ERP-exportja és cikkcserék
 
+Az Excel-exporttól különálló, közvetlen beküldés leírása:
+[Rendelések beküldése ERP API-n](erp-order-api.md).
+
 ## Használat a partnerportálon
 
 A rendelésválasztó **Rendelések összesítése** listájában jelöld ki a kívánt rendeléseket, majd válaszd a **Kijelölt rendelések ERP-exportja** gombot. A funkció kizárólag aktív, `sales_rep` szerepű partnerfelhasználónak látható és hívható. Az adminbejelentkezés önmagában nem ad hozzáférést.
