@@ -21,6 +21,7 @@ use Filament\Actions\Action;
 use Filament\Forms;
 use Filament\Pages\Page;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -35,6 +36,14 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
     use Forms\Concerns\InteractsWithForms;
     use HasImportTemplateDownload;
     use HasPageShield;
+
+    private const CLEARABLE_FIELDS = [
+        'products' => ['size_range_code', 'catalog_group_name_hu', 'catalog_sort', 'catalog_page',
+            'promised_delivery_date', 'material_composition', 'exclusivity'],
+        'colors' => ['image_url'],
+        'skus' => ['size_code'],
+        'assortments' => [],
+    ];
 
     protected static string|\BackedEnum|null $navigationIcon = 'heroicon-o-cube';
 
@@ -340,6 +349,11 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             ->values();
 
         $seenModelCodes = [];
+        $existingProducts = Product::with(['season', 'brand', 'orderSheetType', 'itemMainGroup', 'sizeRange'])
+            ->whereIn('model_code', $modelCodes)->get()->keyBy('model_code');
+        $existingColors = Color::with('product')->whereIn('product_id', $existingProducts->pluck('id'))->get()
+            ->keyBy(fn (Color $color) => $color->product->model_code.'|'.$color->code);
+        $existingSkus = Sku::with('size')->whereIn('sku_code', $skuCodes)->get()->keyBy('sku_code');
 
         foreach ($this->sheets['products'] ?? [] as $index => $row) {
             $rowNumber = $row['_source_row_number'] ?? ($index + 2);
@@ -356,6 +370,12 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             }
 
             $seenModelCodes[$modelCode] = true;
+
+            $row = $this->validationRow($row, $existingProducts->get($modelCode), [
+                'name_hu' => 'name_hu', 'season_code' => 'season.code', 'brand_code' => 'brand.code',
+                'order_sheet_type_code' => 'orderSheetType.code', 'item_main_group_code' => 'itemMainGroup.code',
+                'size_range_code' => 'sizeRange.code', 'catalog_group_name_hu' => 'catalog_group_name_hu',
+            ], 'products', $modelCode, $rowNumber);
 
             foreach (['catalog_group_sort', 'catalog_sort', 'catalog_page'] as $field) {
                 $this->validateIntegerValue($modelCode, $row, $field, "products {$rowNumber}. sor",
@@ -405,6 +425,8 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
             $colorCode = $this->nullIfEmpty($row['color_code'] ?? null);
+            $row = $this->validationRow($row, $existingColors->get($modelCode.'|'.$colorCode),
+                ['name_hu' => 'name_hu'], 'colors', $modelCode, $rowNumber);
 
             if (! $modelCode) {
                 $this->addRowError(null, "colors {$rowNumber}. sor: hiányzó model_code");
@@ -439,8 +461,10 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
             $colorCode = $this->nullIfEmpty($row['color_code'] ?? null);
-            $sizeCode = $this->nullIfEmpty($row['size_code'] ?? null);
             $skuCode = $this->nullIfEmpty($row['sku_code'] ?? null);
+            $row = $this->validationRow($row, $existingSkus->get($skuCode),
+                ['sku_name' => 'sku_name', 'size_code' => 'size.code'], 'skus', $modelCode, $rowNumber);
+            $sizeCode = $this->nullIfEmpty($row['size_code'] ?? null);
 
             if (! $modelCode) {
                 $this->addRowError(null, "skus {$rowNumber}. sor: hiányzó model_code");
@@ -474,9 +498,11 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         foreach ($this->sheets['assortments'] ?? [] as $index => $row) {
             $rowNumber = $row['_source_row_number'] ?? ($index + 2);
             $modelCode = $this->nullIfEmpty($row['model_code'] ?? null);
+            $row = $this->validationRow($row, null, [], 'assortments', $modelCode, $rowNumber);
             $assortmentSkuCode = $this->nullIfEmpty($row['assortment_sku_code'] ?? null);
             $componentSkuCode = $this->nullIfEmpty($row['component_sku_code'] ?? null);
-            $quantity = (int) ($row['quantity'] ?? 0);
+            $quantity = $this->hasImportValue($row['quantity'] ?? null) ? (int) $row['quantity'] :
+                $this->existingAssortmentQuantity($row);
             $this->validateIntegerValue($modelCode, $row, 'quantity', "assortments {$rowNumber}. sor", 1);
 
             if (! $modelCode) {
@@ -523,42 +549,25 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
             $product = Product::firstOrNew(['model_code' => $modelCode]);
             $exists = $product->exists;
 
-            $sizeRangeCode = $this->nullIfEmpty($row['size_range_code'] ?? null);
-
-            $productData = [
-                'brand_id' => $brands->get($this->nullIfEmpty($row['brand_code'] ?? null))?->id,
-                'order_sheet_type_id' => $types->get($this->nullIfEmpty($row['order_sheet_type_code'] ?? null))?->id,
-                'season_id' => $seasons->get($this->nullIfEmpty($row['season_code'] ?? null))?->id,
-                'item_main_group_id' => $groups->get($this->nullIfEmpty($row['item_main_group_code'] ?? null))?->id,
-                'size_range_id' => $sizeRangeCode ? $sizeRanges->get($sizeRangeCode)?->id : null,
-                'name_hu' => $row['name_hu'],
-                'catalog_group_name_hu' => $this->nullIfEmpty($row['catalog_group_name_hu'] ?? null),
-                'catalog_group_sort' => $this->integerValue($row['catalog_group_sort'] ?? null) ?? 0,
-                'catalog_sort' => $this->integerValue($row['catalog_sort'] ?? null, 0, 4294967295),
-                'catalog_page' => $this->integerValue($row['catalog_page'] ?? null),
-                'active' => $this->boolValue($row['active'] ?? true),
-            ];
-
-            if (array_key_exists('promised_delivery_date', $row)) {
-                $productData['promised_delivery_date'] = $this->dateValue(
-                    $row['promised_delivery_date']
-                );
-            }
-
-            if (array_key_exists('material_composition', $row)) {
-                $productData['material_composition'] = $this->nullIfEmpty(
-                    $row['material_composition']
-                );
-            }
-
-            $visibility = $this->partnerVisibilityValue($row['visible_to_partners'] ?? null);
-            if ($visibility !== null) {
-                $productData['visible_to_partners'] = $visibility;
-            }
-
-            if (array_key_exists('exclusivity', $row)) {
-                $productData['exclusivity'] = $this->nullIfEmpty($row['exclusivity']);
-            }
+            $productData = $this->importFieldValues($row, $exists, 'products', [
+                'active' => true, 'catalog_group_sort' => 0,
+            ], [
+                'brand_id' => ['brand_code', fn ($value) => $brands->get($this->nullIfEmpty($value))?->id],
+                'order_sheet_type_id' => ['order_sheet_type_code', fn ($value) => $types->get($this->nullIfEmpty($value))?->id],
+                'season_id' => ['season_code', fn ($value) => $seasons->get($this->nullIfEmpty($value))?->id],
+                'item_main_group_id' => ['item_main_group_code', fn ($value) => $groups->get($this->nullIfEmpty($value))?->id],
+                'size_range_id' => ['size_range_code', fn ($value) => $sizeRanges->get($this->nullIfEmpty($value))?->id],
+                'name_hu' => ['name_hu', fn ($value) => $this->nullIfEmpty($value)],
+                'catalog_group_name_hu' => ['catalog_group_name_hu', fn ($value) => $this->nullIfEmpty($value)],
+                'catalog_group_sort' => ['catalog_group_sort', fn ($value) => $this->integerValue($value)],
+                'catalog_sort' => ['catalog_sort', fn ($value) => $this->integerValue($value, 0, 4294967295)],
+                'catalog_page' => ['catalog_page', fn ($value) => $this->integerValue($value)],
+                'active' => ['active', fn ($value) => $this->boolValue($value)],
+                'visible_to_partners' => ['visible_to_partners', fn ($value) => $this->partnerVisibilityValue($value)],
+                'promised_delivery_date' => ['promised_delivery_date', fn ($value) => $this->dateValue($value)],
+                'material_composition' => ['material_composition', fn ($value) => $this->nullIfEmpty($value)],
+                'exclusivity' => ['exclusivity', fn ($value) => $this->nullIfEmpty($value)],
+            ]);
 
             $product->forceFill($productData);
 
@@ -579,6 +588,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         $skipped = 0;
         $imagesCreated = 0;
         $imagesUpdated = 0;
+        $imagesDeleted = 0;
 
         $products = Product::query()
             ->whereNotNull('model_code')
@@ -610,17 +620,25 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
 
             $exists = $color->exists;
 
-            $color->forceFill([
-                'name_hu' => $this->nullIfEmpty($row['name_hu'] ?? null) ?? $colorCode,
-                'sort_order' => (int) ($row['sort_order'] ?? 0),
-                'active' => $this->boolValue($row['active'] ?? true),
-            ]);
+            $color->forceFill($this->importFieldValues($row, $exists, 'colors', [
+                'name_hu' => $colorCode, 'sort_order' => 0, 'active' => true,
+            ], [
+                'name_hu' => ['name_hu', fn ($value) => $this->nullIfEmpty($value)],
+                'sort_order' => ['sort_order', fn ($value) => $this->integerValue($value)],
+                'active' => ['active', fn ($value) => $this->boolValue($value)],
+            ]));
 
             $color->save();
 
             $exists ? $updated++ : $created++;
 
             $imageUrl = $this->nullIfEmpty($row['image_url'] ?? null);
+
+            if ($imageUrl === '!!!') {
+                $imagesDeleted += ColorImage::where('product_id', $product->id)->where('color_id', $color->id)->delete();
+
+                continue;
+            }
 
             if ($imageUrl) {
                 $colorImage = ColorImage::firstOrNew([
@@ -631,10 +649,12 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
 
                 $imageExists = $colorImage->exists;
 
-                $colorImage->forceFill([
-                    'sort_order' => (int) ($row['sort_order'] ?? 10),
-                    'active' => $this->boolValue($row['active'] ?? true),
-                ]);
+                $colorImage->forceFill($this->importFieldValues($row, $imageExists, 'colors', [
+                    'sort_order' => 10, 'active' => true,
+                ], [
+                    'sort_order' => ['sort_order', fn ($value) => $this->integerValue($value)],
+                    'active' => ['active', fn ($value) => $this->boolValue($value)],
+                ]));
 
                 $colorImage->save();
 
@@ -647,6 +667,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         $this->statistics['Színek kihagyva'] = $skipped;
         $this->statistics['Színképek létrehozva'] = $imagesCreated;
         $this->statistics['Színképek frissítve'] = $imagesUpdated;
+        $this->statistics['Színképhivatkozások törölve'] = $imagesDeleted;
     }
 
     protected function importSkus(array $rows): void
@@ -683,19 +704,18 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                 continue;
             }
 
-            $sizeCode = $this->nullIfEmpty($row['size_code'] ?? null);
-
             $sku = Sku::firstOrNew(['sku_code' => $skuCode]);
             $exists = $sku->exists;
 
             $sku->forceFill([
                 'product_id' => $product->id,
                 'color_id' => $color->id,
-                'size_id' => $sizeCode ? $sizes->get($sizeCode)?->id : null,
-                'sku_name' => $row['sku_name'],
-                'type' => $this->nullIfEmpty($row['type'] ?? null) ?: 'normal',
-                'active' => $this->boolValue($row['active'] ?? true),
-            ]);
+            ] + $this->importFieldValues($row, $exists, 'skus', ['type' => 'normal', 'active' => true], [
+                'size_id' => ['size_code', fn ($value) => $sizes->get($this->nullIfEmpty($value))?->id],
+                'sku_name' => ['sku_name', fn ($value) => $this->nullIfEmpty($value)],
+                'type' => ['type', fn ($value) => $this->nullIfEmpty($value)],
+                'active' => ['active', fn ($value) => $this->boolValue($value)],
+            ]));
 
             $sku->save();
 
@@ -742,6 +762,14 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                 continue;
             }
 
+            if (! $this->hasImportValue($row['quantity'] ?? null)) {
+                $skipped++;
+
+                continue;
+            }
+
+            $quantity = $this->integerValue($row['quantity'], 1);
+
             DB::table('item_assortments')->updateOrInsert(
                 [
                     'product_id' => $product->id,
@@ -750,7 +778,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
                     'component_sku_id' => $componentSku->id,
                 ],
                 [
-                    'quantity' => (int) $row['quantity'],
+                    'quantity' => $quantity,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]
@@ -794,7 +822,7 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
 
             foreach ($headers as $column => $header) {
                 $item[$header] = $row[$column] ?? null;
-                if ($header === 'visible_to_partners') {
+                if (in_array($header, ['visible_to_partners', 'active'], true)) {
                     // Preserve native Excel FALSE/0 rather than treating formatted false as a blank cell.
                     $item[$header] = $sheet->getCell($column.($rowIndex + 2))->getCalculatedValue();
                 }
@@ -819,6 +847,74 @@ class ProductMasterImport extends Page implements Forms\Contracts\HasForms
         }
 
         return $result;
+    }
+
+    private function hasImportValue(mixed $value): bool
+    {
+        return $value !== null && (! is_string($value) || trim($value) !== '');
+    }
+
+    private function isClearMarker(mixed $value): bool
+    {
+        return is_string($value) && trim($value) === '!!!';
+    }
+
+    /** Validate the resulting values without copying stored data into the import payload. */
+    private function validationRow(array $row, ?Model $existing, array $fields,
+        string $sheet, ?string $modelCode, int $rowNumber): array
+    {
+        foreach ($row as $column => $value) {
+            if ($this->isClearMarker($value)) {
+                if (! in_array($column, self::CLEARABLE_FIELDS[$sheet], true)) {
+                    $hint = 'Ez az azonosító vagy kötelező mező nem törölhető. A 0 értéket külön kell megadni.';
+                    $this->addRowError($modelCode, "{$sheet} {$rowNumber}. sor: a {$column} mezőben a !!! nem használható. {$hint}");
+                }
+                $row[$column] = null;
+            } elseif (! $this->hasImportValue($value) && $existing && isset($fields[$column])) {
+                $row[$column] = data_get($existing, $fields[$column]);
+            }
+        }
+
+        foreach ($fields as $column => $attribute) {
+            if (! array_key_exists($column, $row) && $existing) {
+                $row[$column] = data_get($existing, $attribute);
+            }
+        }
+
+        return $row;
+    }
+
+    /** Only explicit cells become updates; a blank is never an implicit reset. */
+    private function importFieldValues(array $row, bool $exists, string $sheet, array $defaults, array $fields): array
+    {
+        $data = $exists ? [] : $defaults;
+        foreach ($fields as $attribute => [$column, $convert]) {
+            $value = $row[$column] ?? null;
+            if ($this->isClearMarker($value)) {
+                if (! in_array($column, self::CLEARABLE_FIELDS[$sheet], true)) {
+                    throw new InvalidArgumentException("A {$column} mező nem törölhető.");
+                }
+                $data[$attribute] = null;
+            } elseif ($this->hasImportValue($value)) {
+                $data[$attribute] = $convert($value);
+            }
+        }
+
+        return $data;
+    }
+
+    private function existingAssortmentQuantity(array $row): ?int
+    {
+        return DB::table('item_assortments as components')
+            ->join('products', 'products.id', '=', 'components.product_id')
+            ->join('colors', 'colors.id', '=', 'components.color_id')
+            ->join('skus as packs', 'packs.id', '=', 'components.assortment_sku_id')
+            ->join('skus as items', 'items.id', '=', 'components.component_sku_id')
+            ->where('products.model_code', $row['model_code'] ?? '')
+            ->where('colors.code', $row['color_code'] ?? '')
+            ->where('packs.sku_code', $row['assortment_sku_code'] ?? '')
+            ->where('items.sku_code', $row['component_sku_code'] ?? '')
+            ->value('components.quantity');
     }
 
     private function integerValue(mixed $value, int $min = -2147483648, int $max = 2147483647): ?int

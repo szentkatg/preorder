@@ -100,6 +100,16 @@ esetén az ERP hibaszövegét jelenítjük meg, például
 Időtúllépés, más HTTP-kód vagy nem igazolt sikeres válasz esetén az eredmény
 **bizonytalan**, ellenőrizni kell az ERP-ben. Automatikus újrapróbálás nincs.
 
+Kapcsolati hibánál az adminnapló **Üzenet** oszlopa és a partneroldali eredménylista
+a felismerhető okot is kiírja: például **Kapcsolat elutasítva (Connection refused)
+(cURL 7)**, időtúllépés, DNS-, tanúsítvány- vagy TLS-hiba. A cURL 7 önmagában
+csak sikertelen kapcsolódást jelent; „Connection refused” csak akkor jelenik meg,
+ha a hiba kifejezetten ezt jelzi. A technikai alkalmazásnaplóban a kategória és
+a rendelkezésre álló cURL-kód is szerepel. Nyers kivételüzenetet, fejlécet vagy
+URL-t nem írunk ki, így hitelesítési adat nem kerül a diagnosztikába.
+A korábbi naplóbejegyzések utólag nem változnak meg. A javítás önmagában nem
+küld újra rendelést, és nem módosítja a bizonytalan kimenetel kezelését.
+
 Korábbi kísérlet vagy ERP-azonosító esetén újraküldés csak külön checkboxos
 megerősítéssel lehetséges. Az API a már létező rendelésszámot elutasítja:
 ez létrehozás, nem a korábbi ERP-rendelés módosítása. A hivatkozási számot

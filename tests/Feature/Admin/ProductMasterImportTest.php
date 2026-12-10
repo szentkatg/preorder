@@ -2,13 +2,21 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Exports\AdminImportTemplate;
 use App\Filament\Pages\ProductMasterImport;
 use App\Models\Color;
+use App\Models\ColorImage;
 use App\Models\Product;
+use App\Models\Size;
+use App\Models\SizeRange;
+use App\Models\Sku;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Maatwebsite\Excel\Facades\Excel;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -191,6 +199,16 @@ class ProductMasterImportTest extends TestCase
             public function importColorRows(array $rows): void
             {
                 $this->importColors($rows);
+            }
+
+            public function importSkuRows(array $rows): void
+            {
+                $this->importSkus($rows);
+            }
+
+            public function importAssortmentRows(array $rows): void
+            {
+                $this->importAssortments($rows);
             }
         };
     }
@@ -412,6 +430,8 @@ class ProductMasterImportTest extends TestCase
         $page->importProductRows([$row]);
         $this->assertSame($value, $product->fresh()->exclusivity);
         $page->importProductRows([$row + ['exclusivity' => '']]);
+        $this->assertSame($value, $product->fresh()->exclusivity);
+        $page->importProductRows([$row + ['exclusivity' => '!!!']]);
         $this->assertNull($product->fresh()->exclusivity);
         $sheet = (new Spreadsheet)->getActiveSheet();
         $sheet->fromArray([['exclusivity', 'model_code'], ['Partner neve', 'TEST001']]);
@@ -432,6 +452,241 @@ class ProductMasterImportTest extends TestCase
         $product = Product::where('model_code', 'TEST001')->firstOrFail();
         $this->assertSame('Eredeti jelölés', $product->exclusivity);
         $this->assertSame('Model', $product->name_hu);
+    }
+
+    #[DataProvider('blankCells')]
+    public function test_blank_cells_preserve_product_color_sku_and_image_data(mixed $blank): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        $image = ColorImage::create(['product_id' => $product->id, 'color_id' => $color->id,
+            'image_url' => 'color-images/keep.jpg', 'sort_order' => 7, 'active' => false]);
+        $productBefore = $product->fresh()->getAttributes();
+        $colorBefore = $color->fresh()->getAttributes();
+        $skuBefore = $sku->fresh()->getAttributes();
+        $products = [array_fill_keys(['name_hu', 'season_code', 'brand_code', 'order_sheet_type_code',
+            'item_main_group_code', 'size_range_code', 'catalog_group_name_hu', 'catalog_group_sort',
+            'catalog_sort', 'catalog_page', 'material_composition', 'exclusivity', 'promised_delivery_date',
+            'active', 'visible_to_partners'], $blank) + ['model_code' => 'PATCH']];
+        $colors = [['model_code' => 'PATCH', 'color_code' => '01'] +
+            array_fill_keys(['name_hu', 'sort_order', 'active', 'image_url'], $blank)];
+        $skus = [['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PATCH-S'] +
+            array_fill_keys(['sku_name', 'size_code', 'type', 'active'], $blank)];
+        $this->assertSame([], $page->validateProductRows($products, $colors, $skus));
+        $page->importProductRows($products);
+        $page->importColorRows($colors);
+        $page->importSkuRows($skus);
+        foreach ([[$productBefore, $product->fresh()], [$colorBefore, $color->fresh()], [$skuBefore, $sku->fresh()]] as [$before, $record]) {
+            unset($before['updated_at']);
+            $after = $record->getAttributes();
+            unset($after['updated_at']);
+            $this->assertSame($before, $after);
+        }
+        // Even when the URL is provided, empty image attributes are not reset.
+        $colors[0]['image_url'] = $image->image_url;
+        $page->importColorRows($colors);
+        $this->assertEquals(7, $image->fresh()->sort_order);
+        $this->assertFalse((bool) $image->fresh()->active);
+    }
+
+    public static function blankCells(): array
+    {
+        return ['null' => [null], 'empty string' => [''], 'whitespace' => ['  ']];
+    }
+
+    public function test_missing_optional_columns_do_not_reset_catalog_data(): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        $this->assertSame([], $page->validateProductRows([['model_code' => 'PATCH']]));
+        $page->importProductRows([['model_code' => 'PATCH']]);
+        $this->assertEquals(12, $product->fresh()->catalog_page);
+        $this->assertEquals(40, $product->fresh()->catalog_sort);
+        $this->assertEquals(30, $product->fresh()->catalog_group_sort);
+        $this->assertSame('CATALOG', $product->fresh()->catalog_group_name_hu);
+    }
+
+    public function test_marker_clears_only_nullable_fields_and_explicit_zero_values_are_written(): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        $products = [['model_code' => 'PATCH', 'size_range_code' => ' !!! ', 'catalog_group_name_hu' => '!!!',
+            'catalog_sort' => '!!!', 'catalog_page' => '!!!', 'promised_delivery_date' => '!!!',
+            'material_composition' => '!!!', 'exclusivity' => '!!!', 'catalog_group_sort' => 0,
+            'active' => 0, 'visible_to_partners' => false]];
+        $colors = [['model_code' => 'PATCH', 'color_code' => '01', 'sort_order' => 0, 'active' => false]];
+        $skus = [['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PATCH-S', 'size_code' => '!!!', 'active' => 0]];
+        $this->assertSame([], $page->validateProductRows($products, $colors, $skus));
+        $page->importProductRows($products);
+        $page->importColorRows($colors);
+        $page->importSkuRows($skus);
+        foreach (['size_range_id', 'catalog_group_name_hu', 'catalog_sort', 'catalog_page',
+            'promised_delivery_date', 'material_composition', 'exclusivity'] as $field) {
+            $this->assertNull($product->fresh()->getAttribute($field), $field);
+        }
+        $this->assertEquals(0, $product->fresh()->catalog_group_sort);
+        $this->assertFalse((bool) $product->fresh()->active);
+        $this->assertFalse($product->fresh()->visible_to_partners);
+        $this->assertEquals(0, $color->fresh()->sort_order);
+        $this->assertFalse((bool) $color->fresh()->active);
+        $this->assertNull($sku->fresh()->size_id);
+        $this->assertFalse((bool) $sku->fresh()->active);
+        $this->assertDatabaseCount('sizes', 1);
+        $this->assertDatabaseCount('size_ranges', 1);
+        $this->assertDatabaseCount('products', 1);
+        $this->assertDatabaseCount('skus', 1);
+    }
+
+    public function test_explicit_image_marker_deletes_all_and_only_the_target_colors_references(): void
+    {
+        [$page, $product, $color] = $this->patchFixture();
+        $otherColor = Color::create(['product_id' => $product->id, 'code' => '02', 'name_hu' => 'NAVY']);
+        $otherProduct = Product::create(['model_code' => 'OTHER', 'name_hu' => 'Other',
+            'season_id' => $product->season_id, 'brand_id' => $product->brand_id,
+            'order_sheet_type_id' => $product->order_sheet_type_id, 'item_main_group_id' => $product->item_main_group_id]);
+        $otherModelColor = Color::create(['product_id' => $otherProduct->id, 'code' => '01', 'name_hu' => 'BLACK']);
+        foreach ([[$product, $color], [$product, $color], [$product, $otherColor], [$otherProduct, $otherModelColor]] as $i => [$owner, $target]) {
+            ColorImage::create(['product_id' => $owner->id, 'color_id' => $target->id,
+                'image_url' => 'color-images/photo-'.$i.'.jpg', 'active' => true]);
+        }
+        $rows = [['model_code' => 'PATCH', 'color_code' => '01', 'image_url' => ' !!! ']];
+        $this->assertSame([], $page->validateProductRows([['model_code' => 'PATCH']], $rows));
+        $page->importColorRows($rows);
+        $this->assertSame(2, $page->statistics['Színképhivatkozások törölve']);
+        $this->assertDatabaseCount('color_images', 2);
+        $this->assertDatabaseHas('color_images', ['color_id' => $otherColor->id]);
+        $this->assertDatabaseHas('color_images', ['color_id' => $otherModelColor->id]);
+        $this->assertDatabaseHas('colors', ['id' => $color->id, 'name_hu' => 'BLACK']);
+        $page->importColorRows($rows);
+        $this->assertSame(0, $page->statistics['Színképhivatkozások törölve']);
+    }
+
+    #[DataProvider('requiredMarkerFields')]
+    public function test_markers_in_required_fields_reject_the_model_before_any_updates(string $sheet, string $field): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        $rows = [
+            'products' => [['model_code' => 'PATCH']],
+            'colors' => [['model_code' => 'PATCH', 'color_code' => '01']],
+            'skus' => [['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PATCH-S']],
+        ];
+        $rows[$sheet][0][$field] = '!!!';
+        $errors = $page->validateProductRows($rows['products'], $rows['colors'], $rows['skus']);
+        $this->assertStringContainsString($field.' mezőben a !!! nem használható', implode(' ', $errors));
+        $page->importProductRows($rows['products']);
+        $page->importColorRows($rows['colors']);
+        $page->importSkuRows($rows['skus']);
+        $this->assertSame('Original', $product->fresh()->name_hu);
+        $this->assertSame('BLACK', $color->fresh()->name_hu);
+        $this->assertSame('Original SKU', $sku->fresh()->sku_name);
+    }
+
+    public static function requiredMarkerFields(): array
+    {
+        return [
+            ['products', 'name_hu'], ['products', 'season_code'], ['products', 'brand_code'],
+            ['products', 'order_sheet_type_code'], ['products', 'item_main_group_code'],
+            ['products', 'active'], ['products', 'visible_to_partners'], ['products', 'catalog_group_sort'],
+            ['colors', 'name_hu'], ['colors', 'sort_order'], ['colors', 'active'],
+            ['skus', 'sku_name'], ['skus', 'type'], ['skus', 'active'],
+        ];
+    }
+
+    public function test_blank_new_product_still_requires_name_and_reference_codes(): void
+    {
+        $this->createProductReferences();
+        $page = $this->importPage();
+        $errors = $page->validateProductRows([['model_code' => 'NEW', 'name_hu' => '', 'season_code' => null]]);
+        $this->assertStringContainsString('hiányzó name_hu', implode(' ', $errors));
+        $this->assertStringContainsString('season_code: hiányzó érték', implode(' ', $errors));
+        $page->importProductRows([['model_code' => 'NEW']]);
+        $this->assertDatabaseCount('products', 0);
+    }
+
+    public function test_new_records_keep_defaults_while_existing_assortment_blank_quantity_is_unchanged(): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        $products = [['model_code' => 'PATCH']];
+        $colors = [['model_code' => 'PATCH', 'color_code' => '01']];
+        $skus = [['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PATCH-S'],
+            ['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PACK', 'sku_name' => 'Pack', 'type' => 'assortment', 'active' => '']];
+        $this->assertSame([], $page->validateProductRows($products, $colors, $skus));
+        $page->importSkuRows($skus);
+        $pack = Sku::where('sku_code', 'PACK')->sole();
+        $this->assertTrue((bool) $pack->active);
+        $this->assertNull($pack->size_id);
+        $assortments = [['model_code' => 'PATCH', 'color_code' => '01',
+            'assortment_sku_code' => 'PACK', 'component_sku_code' => 'PATCH-S', 'quantity' => 6]];
+        $page->importAssortmentRows($assortments);
+        $assortments[0]['quantity'] = '';
+        $this->assertSame([], $page->validateProductRows($products, $colors, $skus, $assortments));
+        $page->importAssortmentRows($assortments);
+        $this->assertDatabaseHas('item_assortments', ['assortment_sku_id' => $pack->id, 'quantity' => 6]);
+        $assortments[0]['quantity'] = '!!!';
+        $this->assertStringContainsString('quantity mezőben a !!! nem használható', implode(' ', $page->validateProductRows($products, $colors, $skus, $assortments)));
+    }
+
+    private function patchFixture(): array
+    {
+        $this->createProductReferences();
+        SizeRange::create(['code' => 'RANGE', 'name_hu' => 'Range']);
+        Size::create(['code' => 'S']);
+        $page = $this->importPage();
+        $page->importProductRows([['model_code' => 'PATCH', 'name_hu' => 'Original', 'season_code' => 'S01',
+            'brand_code' => 'BR', 'order_sheet_type_code' => 'STD', 'item_main_group_code' => 'TST',
+            'size_range_code' => 'RANGE', 'catalog_group_name_hu' => 'CATALOG', 'catalog_group_sort' => 30,
+            'catalog_sort' => 40, 'catalog_page' => 12, 'material_composition' => 'Cotton', 'exclusivity' => 'Exclusive',
+            'promised_delivery_date' => '2027-01-15', 'active' => 1, 'visible_to_partners' => 1]]);
+        $page->importColorRows([['model_code' => 'PATCH', 'color_code' => '01', 'name_hu' => 'BLACK', 'sort_order' => 9, 'active' => 1]]);
+        $page->importSkuRows([['model_code' => 'PATCH', 'color_code' => '01', 'size_code' => 'S',
+            'sku_code' => 'PATCH-S', 'sku_name' => 'Original SKU', 'type' => 'normal', 'active' => 1]]);
+
+        return [$page, Product::where('model_code', 'PATCH')->sole(), Color::sole(), Sku::sole()];
+    }
+
+    public function test_generated_xlsx_template_round_trip_preserves_blanks_and_applies_clear_markers_and_excel_false(): void
+    {
+        [$page, $product, $color, $sku] = $this->patchFixture();
+        ColorImage::create(['product_id' => $product->id, 'color_id' => $color->id,
+            'image_url' => 'color-images/round-trip.jpg']);
+        $path = tempnam(sys_get_temp_dir(), 'product-patch-');
+        $book = null;
+        try {
+            file_put_contents($path, Excel::raw(new AdminImportTemplate(AdminImportTemplate::PRODUCTS), \Maatwebsite\Excel\Excel::XLSX));
+            $book = IOFactory::load($path);
+            foreach ([
+                'products' => ['model_code' => 'PATCH', 'catalog_page' => '!!!', 'active' => false, 'catalog_group_sort' => 0],
+                'colors' => ['model_code' => 'PATCH', 'color_code' => '01', 'image_url' => '!!!'],
+                'skus' => ['model_code' => 'PATCH', 'color_code' => '01', 'sku_code' => 'PATCH-S', 'size_code' => '!!!'],
+            ] as $sheetName => $values) {
+                $sheet = $book->getSheetByName($sheetName);
+                foreach ($sheet->getRowIterator(1, 1)->current()->getCellIterator() as $cell) {
+                    $header = $cell->getValue();
+                    if (array_key_exists($header, $values)) {
+                        $sheet->setCellValueExplicit($cell->getColumn().'2', $values[$header],
+                            is_bool($values[$header]) ? DataType::TYPE_BOOL : (is_int($values[$header]) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING));
+                    }
+                }
+            }
+            IOFactory::createWriter($book, 'Xlsx')->save($path);
+            $page->data = ['file' => new UploadedFile($path, 'patch.xlsx', null, null, true)];
+            $page->import();
+            $this->assertSame([], $page->validationErrors);
+            $this->assertSame('Sikeres', $page->statistics['Import státusz']);
+            $this->assertSame('Original', $product->fresh()->name_hu);
+            $this->assertSame('Exclusive', $product->fresh()->exclusivity);
+            $this->assertSame('Cotton', $product->fresh()->material_composition);
+            $this->assertEquals(40, $product->fresh()->catalog_sort);
+            $this->assertEquals(0, $product->fresh()->catalog_group_sort);
+            $this->assertFalse((bool) $product->fresh()->active);
+            $this->assertNull($product->fresh()->catalog_page);
+            $this->assertSame('BLACK', $color->fresh()->name_hu);
+            $this->assertSame('Original SKU', $sku->fresh()->sku_name);
+            $this->assertNull($sku->fresh()->size_id);
+            $this->assertDatabaseCount('color_images', 0);
+        } finally {
+            $book?->disconnectWorksheets();
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
     }
 
     private function createProductReferences(): void

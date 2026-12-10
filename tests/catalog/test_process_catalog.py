@@ -43,6 +43,76 @@ class CatalogWorkerTest(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_filename_facts_are_independent_and_accept_embedded_hyphenated_codes(self):
+        products = [{'id': 1, 'model_code': 'B10-024W27', 'colors': [
+            {'id': 3, 'code': '01', 'name': 'BLACK'}, {'id': 4, 'code': '02', 'name': 'NAVY'}]}]
+        for name in ['shot_B10024W27_BLACK_2.jpg', 'shot_B10-024W27_BLACK.jpg',
+                     'B10024W27BLACK2.jpg', 'B10-024W27_01.jpg']:
+            with self.subTest(name=name):
+                identity = worker.filename_identity(name, products)
+                self.assertTrue(identity['model_identified'])
+                self.assertTrue(identity['color_identified'])
+                self.assertEqual((1, 3), (identity['product_id'], identity['color_id']))
+        identity = worker.filename_identity('photo_B10024W27_front.jpg', products)
+        self.assertTrue(identity['model_identified'])
+        self.assertFalse(identity['color_identified'])
+        self.assertIsNone(identity['color_id'])
+        self.assertFalse(worker.filename_identity('XB10024W27X.jpg', products)['model_identified'])
+        self.assertFalse(worker.filename_identity('B10024W270.jpg', products)['model_identified'])
+
+    def test_filename_ambiguities_are_not_promoted_to_certain_identifications(self):
+        products = [{'id': 1, 'model_code': 'B10024W27', 'colors': [
+            {'id': 3, 'name': 'BLACK'}, {'id': 4, 'name': 'NAVY'}]},
+            {'id': 2, 'model_code': 'B03028W27', 'colors': []}]
+        identity = worker.filename_identity('B10024W27_BLACK_NAVY.jpg', products)
+        self.assertTrue(identity['model_identified'])
+        self.assertFalse(identity['color_identified'])
+        self.assertTrue(identity['issues'])
+        identity = worker.filename_identity('B10024W27_B03028W27.jpg', products)
+        self.assertFalse(identity['model_identified'])
+        self.assertTrue(identity['issues'])
+        products.append(dict(products[0], id=8))
+        self.assertFalse(worker.filename_identity('B10024W27_BLACK.jpg', products)['model_identified'])
+
+    def test_filename_model_overrides_visual_guess_without_inventing_a_color(self):
+        self.request.update(operation='photos')
+        self.request['products'][1]['colors'] = [{'id': 8, 'name': 'NAVY', 'code': '02'}]
+        self.request['images'][0]['name'] = 'shot_B03028W27_front.jpg'
+        result = worker.process(self.request)
+        photo = result['photos'][0]
+        self.assertEqual(2, photo['best']['product_id'])
+        self.assertIsNone(photo['best']['color_id'])
+        self.assertEqual('filename_model', photo['method'])
+        self.assertTrue(photo['identity']['model_identified'])
+        self.assertTrue(all(c['product_id'] == 2 for c in photo['candidates']))
+        self.assertTrue(result['context_pages'])
+        self.assertTrue(all((self.root / 'output' / page['file']).is_file() for page in result['context_pages']))
+
+    def test_full_filename_identity_wins_over_different_visual_model_and_color(self):
+        self.request.update(operation='photos')
+        self.request['products'][1]['colors'] = [{'id': 8, 'name': 'NAVY', 'code': '02'}]
+        self.request['products'][2]['catalog_page'] = 2
+        self.request['images'][0]['name'] = 'shot_B03028W27_NAVY.jpg'
+        result = worker.process(self.request)
+        photo = result['photos'][0]
+        self.assertEqual((2, 8), (photo['best']['product_id'], photo['best']['color_id']))
+        self.assertEqual('filename', photo['method'])
+        self.assertTrue(photo['identity']['color_identified'])
+        self.assertIn({'product_id': 9, 'page': 2}, result['product_pages'])
+        self.assertTrue(all(c['product_id'] == 2 and c['color_id'] == 8 for c in photo['candidates']))
+
+    def test_a_color_only_filename_restricts_visual_candidates_without_claiming_a_known_model(self):
+        self.request.update(operation='photos')
+        self.request['images'][0]['name'] = 'studio_BLACK_front.jpg'
+        result = worker.process(self.request)
+        photo = result['photos'][0]
+        self.assertEqual('filename_color', photo['method'])
+        self.assertFalse(photo['identity']['model_identified'])
+        self.assertTrue(photo['identity']['color_identified'])
+        self.assertEqual(3, photo['identity']['color_id'])
+        self.assertEqual('BLACK', photo['identity']['color_name'])
+        self.assertTrue(all(c['color_id'] == 3 for c in photo['candidates']))
+
     def test_metadata_normalizes_hyphens_preserves_order_and_reports_missing(self):
         result = worker.process(self.request)
         self.assertEqual(1, result["products"][0]["page"])

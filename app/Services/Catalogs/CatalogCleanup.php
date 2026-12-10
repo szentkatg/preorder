@@ -8,12 +8,13 @@ use App\Models\User;
 use FilesystemIterator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
-/** Deliberately never deletes published files or the database audit trail. */
+/** Private workspace cleanup; published/master files are never deletion targets. */
 class CatalogCleanup
 {
     public function __construct(private CatalogProcessor $processor) {}
@@ -32,18 +33,103 @@ class CatalogCleanup
             if ($batch->runs()->where('id', '!=', $run->id)->get()->contains(fn ($other) => ! isset($other->summary['cleanup']))) {
                 throw ValidationException::withMessages(['catalog' => 'Előbb törölje a munkamenet többi futásának munkafájljait is. A forrásokat több futás használja.']);
             }
-            $directory = dirname($batch->pdf_path);
-            if (! preg_match('~^catalog-processing/sources/[a-f0-9-]{36}$~D', $directory)) {
-                throw ValidationException::withMessages(['catalog' => 'Nem biztonságos forráskönyvtár.']);
-            }
-            if (CatalogProcessingBatch::where('id', '!=', $batch->id)->where('pdf_path', 'like', $directory.'/%')->exists()) {
-                throw ValidationException::withMessages(['catalog' => 'Másik munkamenet is hivatkozik erre a forráskönyvtárra.']);
-            }
-            $targets[] = $this->target(substr($directory, strlen('catalog-processing/')));
+            $targets[] = $this->sourceTarget($batch);
         }
 
         return ['targets' => $targets, 'bytes' => array_sum(array_column($targets, 'bytes')),
             'files' => array_sum(array_column($targets, 'files')), 'sources' => $sources];
+    }
+
+    public function previewBatch(User $user, CatalogProcessingBatch $batch): array
+    {
+        $this->processor->authorize($user, true);
+        $batch->refresh();
+        $runs = $batch->runs()->orderBy('id')->get();
+        if ($runs->contains(fn ($run) => in_array($run->status, ['queued', 'running', 'applying'], true))) {
+            throw ValidationException::withMessages(['catalog' => 'A munkamenetben háttérfeladat fut vagy várakozik. A teljes törlés csak a befejezés után lehetséges.']);
+        }
+        // Resolve every target before the first removal. No public path is accepted here.
+        $targets = $runs->map(fn ($run) => $this->target('runs/'.$run->id))->all();
+        $targets[] = $this->sourceTarget($batch);
+
+        return ['batch_id' => $batch->id, 'name' => $batch->name, 'runs' => $runs->count(),
+            'items' => $runs->isEmpty() ? 0 : DB::table('catalog_processing_items')->whereIn('run_id', $runs->pluck('id'))->count(),
+            'targets' => $targets, 'bytes' => array_sum(array_column($targets, 'bytes')),
+            'files' => array_sum(array_column($targets, 'files'))];
+    }
+
+    public function deleteBatch(User $user, CatalogProcessingBatch $batch): array
+    {
+        $this->processor->authorize($user, true);
+
+        return DB::transaction(function () use ($user, $batch) {
+            $batch = CatalogProcessingBatch::whereKey($batch->id)->lockForUpdate()->firstOrFail();
+            $runs = $batch->runs()->orderBy('id')->lockForUpdate()->get();
+            $plan = $this->previewBatch($user, $batch);
+            $result = ['batch_id' => $batch->id, 'runs' => $plan['runs'], 'items' => $plan['items'],
+                'bytes' => $plan['bytes'], 'files' => $plan['files'], 'complete' => false];
+            // Filesystem changes cannot be rolled back. A failed operation must leave
+            // all surviving previews unavailable, with the batch retained for retry.
+            foreach ($runs as $run) {
+                $summary = $run->summary ?? [];
+                $summary['cleanup'] = ['at' => now()->toIso8601String(), 'user_id' => $user->id,
+                    'sources' => true, 'batch_deletion' => true, 'complete' => false];
+                $run->update(['summary' => $summary]);
+            }
+            try {
+                foreach ($plan['targets'] as $target) {
+                    $fresh = $this->target($target['relative']);
+                    if (is_dir($fresh['path']) && ! File::deleteDirectory($fresh['path'])) {
+                        throw new CatalogProcessingException('A munkamenet egyik könyvtára nem törölhető.');
+                    }
+                    clearstatcache(true, $fresh['path']);
+                    // A recursive helper may report success but leave its empty
+                    // root behind. rmdir can only remove this validated empty root.
+                    if (is_dir($fresh['path'])) {
+                        @rmdir($fresh['path']);
+                        clearstatcache(true, $fresh['path']);
+                    }
+                    if (file_exists($fresh['path'])) {
+                        throw new CatalogProcessingException('A munkamenet egyik könyvtára nem törlődött teljesen.');
+                    }
+                }
+                // Savepoint: retain retry records even if a database deletion fails
+                // after the private files have already been removed.
+                DB::transaction(function () use ($batch) {
+                    $batch->runs()->delete(); // Items are removed by their run FK cascade.
+                    $batch->delete();
+                });
+            } catch (\Throwable $exception) {
+                report($exception);
+                $batch->runs()->update(['error' => 'A teljes munkamenet-törlés nem fejeződött be. A megmaradt adatokkal újrapróbálható.']);
+
+                return $result;
+            }
+            Log::notice('Katalógus munkamenet végleg törölve', ['user_id' => $user->id,
+                'batch_id' => $result['batch_id'], 'runs' => $result['runs'], 'items' => $result['items'],
+                'files' => $result['files'], 'bytes' => $result['bytes']]);
+
+            return array_replace($result, ['complete' => true]);
+        });
+    }
+
+    private function sourceTarget(CatalogProcessingBatch $batch): array
+    {
+        $directory = dirname($batch->pdf_path);
+        if (! preg_match('~^catalog-processing/sources/[a-f0-9-]{36}$~D', $directory)) {
+            throw ValidationException::withMessages(['catalog' => 'Nem biztonságos forráskönyvtár.']);
+        }
+        if (CatalogProcessingBatch::where('id', '!=', $batch->id)->where('pdf_path', 'like', $directory.'/%')->exists()) {
+            throw ValidationException::withMessages(['catalog' => 'Másik munkamenet is hivatkozik erre a forráskönyvtárra.']);
+        }
+        foreach ($batch->images ?? [] as $image) {
+            $path = $image['path'] ?? '';
+            if (! str_starts_with($path, $directory.'/') || str_contains($path, '..')) {
+                throw ValidationException::withMessages(['catalog' => 'A feltöltött kép nem a munkamenet forráskönyvtárában van.']);
+            }
+        }
+
+        return $this->target(substr($directory, strlen('catalog-processing/')));
     }
 
     public function clean(User $user, CatalogProcessingRun $run, bool $sources = false): array
@@ -113,6 +199,7 @@ class CatalogCleanup
                     $files++;
                 }
             }
+            unset($file, $iterator);
         }
 
         return compact('relative', 'path', 'bytes', 'files');

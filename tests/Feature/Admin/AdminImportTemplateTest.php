@@ -92,6 +92,16 @@ class AdminImportTemplateTest extends TestCase
                 $this->assertSame('@', $book->getCellXfByIndex($xf)->getNumberFormat()->getFormatCode());
             }
             $this->assertGreaterThan(5, $book->getSheetByName('Kitöltési útmutató')->getHighestDataRow());
+            if ($type === AdminImportTemplate::PRODUCTS) {
+                $guide = implode(' ', array_column($book->getSheetByName('Kitöltési útmutató')->toArray(), 2));
+                $this->assertStringContainsString('!!!', $guide);
+                $this->assertStringContainsString('az üres cella', $guide);
+                $this->assertStringContainsString('megtartja a korábbi értéket', $guide);
+                $this->assertStringContainsString('összes képhivatkozását törli', $guide);
+                $this->assertStringContainsString('képfájlokat', $guide);
+                $this->assertStringNotContainsString('üres cella törli', $guide);
+                $this->assertStringNotContainsString('Üresen törli a dátumot', $guide);
+            }
             $page = new $pageClass;
             $page->data = ['file' => new UploadedFile($path, 'minta.xlsx', null, null, true)];
             if ($page instanceof SupplierPurchasePriceImport) {

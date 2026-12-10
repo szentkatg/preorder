@@ -198,6 +198,24 @@ class ErpOrderApiTest extends TestCase
         Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => ! str_contains(json_encode($context), 'private-test-token'));
     }
 
+    public function test_connection_refused_is_saved_in_audit_and_technical_log_and_displayed_in_results(): void
+    {
+        Log::spy();
+        $this->apiStub = fn () => throw new ConnectionException('cURL error 7: Connection refused; Authorization: Bearer private-test-token');
+        $page = Livewire::test(OrderErpApiSubmission::class)->call('prepare', [$this->order->id])->call('start')
+            ->assertHasNoErrors()->assertSet('batch.running', false)->assertSee('Connection refused')->assertSee('cURL 7');
+        $attempt = ErpOrderApiAttempt::sole();
+        $this->assertSame('uncertain', $attempt->status);
+        $this->assertNull($attempt->http_status);
+        $this->assertNull($this->order->fresh()->sordid);
+        $this->assertStringContainsString('Connection refused', $attempt->message);
+        $this->assertStringNotContainsString('private-test-token', $attempt->message);
+        $this->assertStringNotContainsString('private-test-token', $page->html());
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => $context['error_reason'] === 'refused'
+            && $context['curl_errno'] === 7 && str_contains($context['safe_message'], 'Connection refused')
+            && ! str_contains(json_encode($context), 'private-test-token'));
+    }
+
     public function test_replay_is_blocked_but_newly_confirmed_resend_preserves_order_number(): void
     {
         [$entries, $revision] = $this->prepared();

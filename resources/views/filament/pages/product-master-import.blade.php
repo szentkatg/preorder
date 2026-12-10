@@ -1,5 +1,6 @@
 <x-filament-panels::page>
     <div class="space-y-6">
+        <p class="text-sm">Meglévő adatnál az üres cella megtartja a korábbi értéket. Opcionális mező törléséhez írjon <strong>!!!</strong> jelölést a cellába. Kötelező mező nem törölhető; a <strong>0</strong> önálló érték.</p>
         {{ $this->form }}
 
         @if (! empty($statistics))

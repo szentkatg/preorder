@@ -11,6 +11,7 @@ use App\Services\Catalogs\CatalogProcessor;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\WithPagination;
 
@@ -30,9 +31,23 @@ class CatalogProcessing extends Page
 
     public ?int $runId = null;
 
+    #[Locked]
+    public ?int $deletingBatchId = null;
+
     public array $selected = [];
 
     public string $stateFilter = '';
+
+    public string $search = '';
+
+    public int $perPage = 50;
+
+    #[Locked]
+    public ?int $photoProductId = null;
+
+    public ?int $photoColorId = null;
+
+    public string $photoSearch = '';
 
     public int $dpi = 300;
 
@@ -64,12 +79,17 @@ class CatalogProcessing extends Page
 
     public function updatedBatchId(): void
     {
+        $this->deletingBatchId = null;
         $this->runId = null;
         $this->selected = [];
         $this->stateFilter = '';
         $this->isEditing = false;
+        $this->photoProductId = null;
+        $this->search = '';
         $this->resetPage();
         $this->resetPage('backgroundPage');
+        $this->resetPage('missingPage');
+        $this->resetPage('photoPage');
     }
 
     public function updatedRunId(): void
@@ -77,14 +97,61 @@ class CatalogProcessing extends Page
         $this->selected = [];
         $this->stateFilter = '';
         $this->isEditing = false;
+        $this->photoProductId = null;
+        $this->search = '';
         $this->resetPage();
         $this->resetPage('backgroundPage');
+        $this->resetPage('missingPage');
+        $this->resetPage('photoPage');
     }
 
     public function updatedStateFilter(): void
     {
         $this->selected = [];
         $this->resetPage();
+    }
+
+    public function updatedSearch(): void
+    {
+        $this->selected = [];
+        $this->resetPage();
+        $this->resetPage('missingPage');
+    }
+
+    public function updatedPerPage(): void
+    {
+        if (! in_array($this->perPage, [25, 50, 100], true)) {
+            $this->perPage = 50;
+        }
+        $this->resetPage();
+        $this->resetPage('missingPage');
+        $this->resetPage('photoPage');
+    }
+
+    public function updatedPhotoSearch(): void
+    {
+        $this->resetPage('photoPage');
+    }
+
+    private function filterProducts($query, string $search)
+    {
+        $search = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($search)));
+
+        return $query->when($search !== '', fn ($q) => $q->where(fn ($q) => $q->whereRaw("LOWER(model_code) LIKE ? ESCAPE '!'", ['%'.$search.'%'])
+            ->orWhereRaw("LOWER(name_hu) LIKE ? ESCAPE '!'", ['%'.$search.'%'])));
+    }
+
+    private function filteredItems(CatalogProcessingRun $run)
+    {
+        $query = $run->items()->where('kind', '!=', 'model_background')
+            ->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter));
+        $search = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($this->search)));
+        if ($search !== '') {
+            $ids = $this->filterProducts(app(CatalogProcessor::class)->products($run->batch), $this->search)->select('id');
+            $query->where(fn ($q) => $q->whereRaw("LOWER(label) LIKE ? ESCAPE '!'", ['%'.$search.'%'])->orWhereIn('product_id', $ids));
+        }
+
+        return $query;
     }
 
     private function run(): CatalogProcessingRun
@@ -101,7 +168,11 @@ class CatalogProcessing extends Page
         $this->runId = $run->id;
         $this->selected = [];
         $this->stateFilter = '';
+        $this->search = '';
+        $this->photoProductId = null;
         $this->resetPage();
+        $this->resetPage('missingPage');
+        $this->resetPage('photoPage');
         Notification::make()->success()->title('Háttérfeladat létrehozva')->body('Az előnézet a feldolgozó worker futásakor készül el.')->send();
         $this->resetPage('backgroundPage');
     }
@@ -137,7 +208,7 @@ class CatalogProcessing extends Page
 
     public function selectAll(): void
     {
-        $this->selected = $this->run()->items()->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))
+        $this->selected = $this->filteredItems($this->run())
             ->pendingCandidates()->get(['id', 'kind', 'state', 'product_id', 'color_id', 'proposal'])
             ->filter(fn ($item) => $item->isApplicable())->pluck('id')->map(fn ($id) => (string) $id)->all();
     }
@@ -153,6 +224,7 @@ class CatalogProcessing extends Page
         abort_unless($this->reviewable($run), 409);
         $item = $run->items()->findOrFail($id);
         abort_unless(in_array($item->kind, ['photos', 'metadata'], true) && ! in_array($item->state, ['applied', 'rolled_back'], true), 422);
+        $this->resetValidation();
         $this->editingId = $id;
         $this->edit = $item->proposal;
         $this->isEditing = true;
@@ -163,10 +235,18 @@ class CatalogProcessing extends Page
     {
         $item = $this->run()->items()->findOrFail($this->editingId);
         app(CatalogProcessor::class)->editItem(auth('web')->user(), $item, $this->edit);
+        $this->resetValidation();
         $this->isEditing = false;
         $this->editingId = null;
         $this->dispatch('close-modal', id: 'catalog-proposal-edit');
         Notification::make()->success()->title('Javaslat mentve – a törzs még nem változott')->send();
+    }
+
+    public function updatedEditProductId(): void
+    {
+        // Colour IDs belong to one product, even when codes/names match another model.
+        $this->edit['color_id'] = '';
+        $this->resetValidation(['edit.product_id', 'edit.color_id']);
     }
 
     public function closeEditor(): void
@@ -174,6 +254,38 @@ class CatalogProcessing extends Page
         $this->isEditing = false;
         $this->editingId = null;
         $this->dispatch('close-modal', id: 'catalog-proposal-edit');
+    }
+
+    public function findPhoto(int $productId): void
+    {
+        $run = $this->run();
+        abort_unless($run->operation === 'photos' && $this->reviewable($run), 409);
+        $product = app(CatalogProcessor::class)->products($run->batch)->with('colors')->findOrFail($productId);
+        $this->photoProductId = $product->id;
+        $this->photoColorId = $product->colors->count() === 1 ? $product->colors->first()->id : null;
+        $this->photoSearch = '';
+        $this->resetValidation();
+        $this->resetPage('photoPage');
+        $this->dispatch('open-modal', id: 'catalog-photo-picker');
+    }
+
+    public function choosePhoto(int $itemId): void
+    {
+        $run = $this->run();
+        abort_unless($this->photoProductId && $run->operation === 'photos' && $this->reviewable($run), 409);
+        $this->validate(['photoColorId' => 'required|integer|min:1'], ['photoColorId.required' => 'Előbb válassza ki a színt.']);
+        app(CatalogProcessor::class)->assignPhoto(auth('web')->user(), $run, $itemId, $this->photoProductId, $this->photoColorId);
+        $this->resetValidation();
+        $this->photoProductId = null;
+        $this->dispatch('close-modal', id: 'catalog-photo-picker');
+        Notification::make()->success()->title('Fotó hozzárendelve a javaslatban')
+            ->body('A közzétételhez alkalmazza a javaslatot, majd végezze el a 4. fotóhivatkozás műveletet.')->send();
+    }
+
+    public function closePhotoPicker(): void
+    {
+        $this->photoProductId = null;
+        $this->dispatch('close-modal', id: 'catalog-photo-picker');
     }
 
     public function reviewable(CatalogProcessingRun $run): bool
@@ -224,6 +336,40 @@ class CatalogProcessing extends Page
         return $this->cleanupAction('cleanSources', true);
     }
 
+    public function deleteBatchAction(): Action
+    {
+        return Action::make('deleteBatch')->label('Teljes munkamenet törlése')->color('danger')
+            ->visible(fn (): bool => $this->batchId !== null && (bool) auth('web')->user()?->can('Apply:Catalog'))
+            ->disabled(fn (): bool => ! $this->batchId || CatalogProcessingRun::where('batch_id', $this->batchId)
+                ->whereIn('status', ['queued', 'running', 'applying'])->exists())
+            ->requiresConfirmation()->modalHeading('Teljes munkamenet végleges törlése?')
+            ->mountUsing(function (): void {
+                $this->deletingBatchId = $this->batchId;
+            })
+            ->modalSubmitActionLabel('Munkamenet és privát fájlok törlése')
+            ->modalContent(fn () => view('filament.catalogs.delete-batch', ['plan' => app(CatalogCleanup::class)
+                ->previewBatch(auth('web')->user(), CatalogProcessingBatch::findOrFail($this->deletingBatchId ?? $this->batchId))]))
+            ->action(function (): void {
+                if (! $this->deletingBatchId || $this->deletingBatchId !== $this->batchId) {
+                    throw ValidationException::withMessages(['catalog' => 'A kiválasztott munkamenet megváltozott. Nyissa meg újra a törlés megerősítését.']);
+                }
+                $result = app(CatalogCleanup::class)->deleteBatch(auth('web')->user(), CatalogProcessingBatch::findOrFail($this->deletingBatchId));
+                if (! $result['complete']) {
+                    Notification::make()->danger()->title('A munkamenet törlése nem fejeződött be')
+                        ->body('A megmaradt fájlok és adatok törlése ugyanitt újrapróbálható. A közzétett képek és hozzárendelések megmaradtak.')->send();
+
+                    return;
+                }
+                $this->batchId = null;
+                $this->updatedBatchId();
+                $this->editingId = null;
+                $this->edit = [];
+                Notification::make()->success()->title('A teljes munkamenet törölve')
+                    ->body($result['runs'].' futás és '.$result['files'].' privát fájl törölve. A rögzített hozzárendelések és a közzétett fájlok megmaradtak.')->send();
+                $this->redirect(static::getUrl());
+            });
+    }
+
     private function cleanupAction(string $name, bool $sources): Action
     {
         return Action::make($name)->label($sources ? 'Feltöltött forrásfájlok törlése' : 'Futás munkafájljainak törlése')
@@ -247,18 +393,30 @@ class CatalogProcessing extends Page
         $batch = $this->batchId ? CatalogProcessingBatch::with('catalog')->findOrFail($this->batchId) : null;
         $runs = $batch?->runs()->latest('id')->get() ?? collect();
         $run = $this->runId ? $this->run() : null;
-        $items = $run?->items()->where('kind', '!=', 'model_background')
-            ->when($this->stateFilter !== '', fn ($q) => $q->where('state', $this->stateFilter))->orderBy('id')->paginate(50);
+        $perPage = in_array($this->perPage, [25, 50, 100], true) ? $this->perPage : 50;
+        $items = $run ? $this->filteredItems($run)->with(['product', 'color'])->orderBy('id')->paginate($perPage) : null;
         $backgroundItems = $run?->items()->where('kind', 'model_background')->orderBy('id')->paginate(50, ['*'], 'backgroundPage');
         $products = $this->isEditing && $batch ? app(CatalogProcessor::class)->products($batch)->with('colors')->orderBy('model_code')->get() : collect();
         $validation = $batch?->runs()->where('operation', 'validation')->latest('id')->first();
         $sourcesAvailable = $batch && is_file(app(CatalogFiles::class)->path($batch->pdf_path));
+        $processor = app(CatalogProcessor::class);
+        $missingProducts = $run?->operation === 'photos' ? $this->filterProducts($processor->products($batch), $this->search)
+            ->whereNotIn('id', $run->items()->where('kind', 'photos')->whereNotIn('state', ['rolled_back'])->whereNotNull('product_id')->select('product_id'))
+            ->orderBy('model_code')->paginate($perPage, ['*'], 'missingPage') : null;
+        $photoProduct = $run && $this->photoProductId ? $processor->products($batch)->with('colors')->find($this->photoProductId) : null;
+        $freePhotos = $photoProduct ? $run->items()->unassignedPhotos()->with('product')
+            ->when(trim($this->photoSearch) !== '', fn ($q) => $q->whereRaw("LOWER(label) LIKE ? ESCAPE '!'",
+                ['%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($this->photoSearch))).'%']))
+            ->orderByRaw('CASE WHEN product_id = ? THEN 0 ELSE 1 END', [$photoProduct->id])
+            ->orderBy('id')->paginate($perPage, ['*'], 'photoPage') : null;
+        $photoContext = $photoProduct ? $processor->photoPage($run, $photoProduct) : null;
 
-        return compact('batch', 'runs', 'run', 'items', 'products', 'validation', 'sourcesAvailable', 'backgroundItems') + [
-            'batches' => CatalogProcessingBatch::with('catalog')->latest('id')->limit(100)->get(),
-            'catalogs' => Catalog::with(['season', 'brand', 'orderSheetType'])->orderByDesc('id')->get(),
-            'operations' => CatalogProcessor::OPERATIONS,
-        ];
+        return compact('batch', 'runs', 'run', 'items', 'products', 'validation', 'sourcesAvailable', 'backgroundItems',
+            'missingProducts', 'photoProduct', 'freePhotos', 'photoContext') + [
+                'batches' => CatalogProcessingBatch::with('catalog')->latest('id')->limit(100)->get(),
+                'catalogs' => Catalog::with(['season', 'brand', 'orderSheetType'])->orderByDesc('id')->get(),
+                'operations' => CatalogProcessor::OPERATIONS,
+            ];
     }
 
     public static function stateLabel(string $state): string

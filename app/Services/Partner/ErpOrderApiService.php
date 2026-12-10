@@ -122,8 +122,11 @@ class ErpOrderApiService
                 $result['http_status'] = $response->status();
             }
         } catch (Throwable $exception) {
-            // Never report the HTTP exception/message: it may contain request credentials.
-            Log::warning('ERP order API outcome uncertain', ['attempt_id' => $attempt->id, 'exception_type' => $exception::class]);
+            $failure = app(ErpOrderApiFailure::class)->describe($exception, $authorization);
+            $result['message'] = $failure['message'];
+            // Only allowlisted descriptions/codes are persisted; never raw exceptions.
+            Log::warning('ERP order API outcome uncertain', ['attempt_id' => $attempt->id, 'exception_type' => $exception::class,
+                'error_reason' => $failure['reason'], 'curl_errno' => $failure['curl_errno'], 'safe_message' => $failure['message']]);
         }
         try {
             DB::transaction(function () use ($attempt, &$result): void {

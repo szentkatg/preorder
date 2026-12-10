@@ -2,6 +2,9 @@
     <style>
         .catalog-workbench{display:grid;gap:12px}.catalog-workbench label{font-size:13px}.catalog-workbench select,.catalog-workbench input:not([type=checkbox]){max-width:100%;border:1px solid #6b7280;border-radius:5px;padding:4px 8px;background:transparent}.catalog-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.catalog-box{border:1px solid #6b728060;border-radius:8px;padding:12px}.catalog-workbench table{width:100%;border-collapse:collapse;font-size:13px}.catalog-workbench td,.catalog-workbench th{border:1px solid #6b728050;padding:4px 7px;text-align:left;vertical-align:top}.catalog-workbench th{background:#6b728020}.catalog-thumb{width:96px;height:90px;object-fit:contain;background:white}.catalog-note{font-size:12px;opacity:.8}.catalog-warning{color:#dc2626}.catalog-edit{display:grid;grid-template-columns:170px minmax(150px,1fr);gap:8px;align-items:center}
     </style>
+    <style>
+        .catalog-badge{display:inline-block;padding:2px 6px;border-radius:4px;background:#15803d20;color:#15803d;font-size:12px;margin:2px}.catalog-photo-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:16px}.catalog-photo-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}.catalog-photo-card{border:1px solid #6b728050;border-radius:6px;padding:8px;overflow-wrap:anywhere}.catalog-photo-card img{width:100%;height:130px;object-fit:contain;background:white}.catalog-context{width:100%;max-height:70vh;object-fit:contain;background:white}@media(max-width:800px){.catalog-photo-layout{grid-template-columns:1fr}}
+    </style>
     <div class="catalog-workbench" @if(($run && in_array($run->status, ['queued', 'running', 'applying'])) || ($validation && in_array($validation->status, ['queued','running']))) wire:poll.4s @endif>
         <details class="catalog-box" @if(!$batch) open @endif>
             <summary style="cursor:pointer;font-weight:600">Új PDF-verzió / új munkamenet feltöltése</summary>
@@ -37,6 +40,7 @@
             @if($batch)
                 @if($sourcesAvailable)<a href="{{ route('admin.catalog-processing.pdf', $batch) }}" class="text-primary-600" target="_blank" rel="noopener">Feltöltött PDF letöltése</a>@endif
                 <span class="catalog-note">{{ count($batch->images) }} termékfotó. A feldolgozás nem változtatja a termékek partneroldali láthatóságát.</span>
+                @if(auth('web')->user()?->can('Apply:Catalog')){{ $this->deleteBatchAction }}@endif
             @endif
         </div>
         @if($batch)
@@ -83,6 +87,8 @@
                 <p class="catalog-note" style="margin-top:8px">A gombok előnézetet készítenek, nem módosítják rögtön a törzset. Az 1. művelet külön, átnevezett fotócsomagot készít; a 4. művelet kapcsolja annak képeit a törzshöz. A 2–3. művelet új PDF-verzióval fotóátnevezés nélkül ismételhető. Nincs OCR vagy külső AI-szolgáltatás.</p>
             </div>
             <div class="catalog-toolbar">
+                <label>Keresés szótöredékkel <input type="search" wire:model.blur="search" wire:keydown.enter="$refresh" placeholder="Fájlnév, modellkód vagy terméknév"></label>
+                <label>Találatok oldalanként <select wire:model.live="perPage"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
                 <label>Korábbi futások
                     <select wire:model.live="runId"><option value="">Válasszon…</option>
                         @foreach($runs as $choice)<option value="{{ $choice->id }}">#{{ $choice->id }} – {{ $operations[$choice->operation] }} – {{ static::stateLabel($choice->status) }}</option>@endforeach
@@ -184,6 +190,7 @@
                                 <td>
                                     @if($item->kind === 'photos')
                                         <strong>{{ $item->proposal['filename'] ?? 'Nincs párosítás' }}</strong><br>
+                                        <p>{{ $item->product?->model_code ?? 'Modell még nincs kiválasztva' }} {{ $item->product?->name_hu }} / {{ $item->color?->name_hu ?? 'Szín még nincs kiválasztva' }}</p>
                                         @if(!isset($run->summary['cleanup']) && ($item->evidence['candidates'][0]['file'] ?? null))
                                             <a href="{{ route('admin.catalog-processing.image',[$item,'variant'=>'match']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ route('admin.catalog-processing.image',[$item,'variant'=>'match']) }}" alt="Katalógusbeli fotójavaslat"></a>
                                             <span class="catalog-note">PDF-oldal: {{ $item->evidence['candidates'][0]['page'] }}</span>
@@ -213,7 +220,14 @@
                                 </td>
                                 <td><strong>{{ static::stateLabel($item->state) }}</strong>
                                     @if($item->evidence['check'] ?? null)<p>{{ $item->evidence['check'] }}</p>@endif
-                                    @if($item->kind === 'photos')<p class="catalog-note">{{ ($item->evidence['method'] ?? '') === 'filename' ? 'Strukturált fájlnév alapján' : 'Képi hasonlósági javaslat' }}. {{ $item->evidence['score'] ?? '—' }} / 100</p>@endif
+                                    @if($item->kind === 'photos')
+                                        @php($identity = $item->evidence['identity'] ?? [])
+                                        @if(($identity['model_identified'] ?? (($item->evidence['method'] ?? '') === 'filename')) && ($identity['product_id'] ?? $item->product_id) == $item->product_id)<span class="catalog-badge">Modell azonosított – fájlnévből</span>@endif
+                                        @if(($identity['color_identified'] ?? (($item->evidence['method'] ?? '') === 'filename')) && ($identity['color_id'] ?? $item->color_id) == $item->color_id)<span class="catalog-badge">Szín azonosított – fájlnévből {{ $identity['color_name'] ?? '' }}</span>@endif
+                                        <p class="catalog-note">{{ in_array($item->evidence['method'] ?? '', ['filename','filename_model','filename_color']) ? 'Fájlnévből felismert adatok elsőbbségével' : 'Képi hasonlósági javaslat' }}. {{ $item->evidence['score'] ?? '—' }} / 100</p>
+                                        @foreach($identity['issues'] ?? [] as $issue)<p class="catalog-warning">{{ $issue }}</p>@endforeach
+                                        @if($item->evidence['edits'] ?? [])<p class="catalog-note">Kézzel javított párosítás.</p>@endif
+                                    @endif
                                     @if($item->evidence['note'] ?? null)<p class="catalog-note">{{ $item->evidence['note'] }}</p>@endif
                                 </td>
                                 <td>@if($this->reviewable($run) && in_array($item->kind,['metadata','photos']) && !in_array($item->state,['applied','rolled_back']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif</td>
@@ -222,6 +236,18 @@
                     </tbody></table>
                 </div>
                 <x-filament::pagination :paginator="$items" />
+            @endif
+            @if($missingProducts)
+                <section class="catalog-box">
+                    <h2 style="font-weight:600">Kép nélküli termékek ({{ $missingProducts->total() }})</h2>
+                    <p class="catalog-note">Ebben a fotófutásban még nincs hozzájuk modelljavaslat. A keresés ezt a listát is szűri. A meglévő törzsbeli képeket ez nem törli.</p>
+                    <table><thead><tr><th>Modell</th><th>Név</th><th>Katalógusoldal</th><th>Művelet</th></tr></thead><tbody>
+                        @forelse($missingProducts as $missingProduct)
+                            <tr wire:key="catalog-missing-product-{{ $missingProduct->id }}"><td>{{ $missingProduct->model_code }}</td><td>{{ $missingProduct->name_hu }}</td><td>{{ $missingProduct->catalog_page ?? '—' }}</td><td>@if($this->reviewable($run))<x-filament::button size="xs" wire:click="findPhoto({{ $missingProduct->id }})">Kép keresése</x-filament::button>@endif</td></tr>
+                        @empty<tr><td colspan="4">Minden szűrt termékhez van fotójavaslat.</td></tr>@endforelse
+                    </tbody></table>
+                    <x-filament::pagination :paginator="$missingProducts" />
+                </section>
             @endif
         @endif
     </div>
@@ -243,11 +269,49 @@
             @elseif($run?->operation === 'photos')
                 <div class="catalog-edit">
                     <label for="proposal-product">Termék</label><select id="proposal-product" wire:model.live="edit.product_id" required><option value="">Válasszon…</option>@foreach($products as $product)<option value="{{ $product->id }}">{{ $product->model_code }} – {{ $product->name_hu }}</option>@endforeach</select>
-                    <label for="proposal-color">Szín</label><select id="proposal-color" wire:model="edit.color_id" required><option value="">Válasszon…</option>@foreach(($products->firstWhere('id',(int)($edit['product_id'] ?? 0))?->colors ?? []) as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select>
+                    @error('edit.product_id')<p id="proposal-product-error" class="catalog-warning" role="alert" style="grid-column:1/-1">{{ $message }}</p>@enderror
+                    <label for="proposal-color">Szín</label><select id="proposal-color" wire:key="catalog-proposal-color-{{ $editingId ?? 'none' }}-{{ (int)($edit['product_id'] ?? 0) }}" wire:model="edit.color_id" wire:loading.attr="disabled" wire:target="edit.product_id" required><option value="">Válasszon…</option>@foreach(($products->firstWhere('id',(int)($edit['product_id'] ?? 0))?->colors ?? []) as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select>
+                    @error('edit.color_id')<p id="proposal-color-error" class="catalog-warning" role="alert" style="grid-column:1/-1">{{ $message }}</p>@enderror
                     <label for="proposal-ordinal">Képsorszám</label><input id="proposal-ordinal" type="number" min="0" max="999" wire:model="edit.ordinal" required>
-                </div><p class="catalog-note">0 = elsődleges kép, utótag nélkül. 1, 2… = további képek. Az új fájlnevet a rendszer képezi.</p>
+                </div><p class="catalog-note">Modellváltás után válassza ki újra a színt. 0 = elsődleges kép, utótag nélkül. 1, 2… = további képek. Az új fájlnevet a rendszer képezi.</p>
             @endif
             <div class="catalog-toolbar"><x-filament::button type="submit">Javaslat mentése</x-filament::button><x-filament::button type="button" color="gray" wire:click="closeEditor">Mégsem</x-filament::button></div>
         </form>
+    </x-filament::modal>
+    <x-filament::modal id="catalog-photo-picker" width="7xl" x-on:modal-closed.window="if ($event.detail.id === 'catalog-photo-picker' && $wire.photoProductId) $wire.closePhotoPicker()">
+        <x-slot name="heading">Szabad fotó hozzárendelése</x-slot>
+        @if($photoProduct)
+            <div class="catalog-workbench">
+                <h3 style="font-weight:600">{{ $photoProduct->model_code }} – {{ $photoProduct->name_hu }}</h3>
+                @if($errors->any())<div class="catalog-warning" role="alert">@foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach</div>@endif
+                <label>Szín <select wire:model.live="photoColorId"><option value="">Válasszon színt…</option>@foreach($photoProduct->colors as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select></label>
+                <div class="catalog-photo-layout">
+                    <div>
+                        <h4>A modell katalógusoldala</h4>
+                        @if($photoContext)
+                            <a href="{{ $photoContext['url'] }}" target="_blank" rel="noopener"><img class="catalog-context" src="{{ $photoContext['url'] }}" alt="A modell releváns katalógusoldala"></a><p class="catalog-note">{{ $photoContext['page'] }}. PDF-oldal. Kattintással nagyítható.</p>
+                        @else
+                            <p class="catalog-note">Ehhez a modellhez nincs elérhető oldalkép. Ha ez korábbi futás, készítsen új fotóelőnézetet; a friss előnézet a PDF-ből készíti az oldalképet.</p>
+                        @endif
+                    </div>
+                    <div>
+                        <label>Keresés a szabad képek fájlnevében <input type="search" wire:model.blur="photoSearch" wire:keydown.enter="$refresh"></label>
+                        <p class="catalog-note">A még meg nem erősített képi javaslatok is választhatók. A biztos fájlnévpárosítások, kézzel mentett és már alkalmazott képek nem szabadok. {{ $freePhotos->total() }} kép.</p>
+                        <div class="catalog-photo-gallery">
+                            @forelse($freePhotos as $freePhoto)
+                                <div class="catalog-photo-card" wire:key="free-photo-{{ $freePhoto->id }}">
+                                    <a href="{{ route('admin.catalog-processing.image',[$freePhoto,'variant'=>'original']) }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ route('admin.catalog-processing.image',$freePhoto) }}" alt="{{ $freePhoto->label }}"></a>
+                                    <p>{{ $freePhoto->label }}</p>
+                                    @if($freePhoto->product)<p class="catalog-note">Eddigi modelljavaslat: {{ $freePhoto->product->model_code }} – {{ $freePhoto->product->name_hu }}</p>@endif
+                                    <x-filament::button size="xs" wire:click="choosePhoto({{ $freePhoto->id }})" wire:loading.attr="disabled" :disabled="!$photoColorId">Ezt a képet választom</x-filament::button>
+                                </div>
+                            @empty<p>Nincs választható szabad kép ezzel a kereséssel.</p>@endforelse
+                        </div>
+                        <x-filament::pagination :paginator="$freePhotos" />
+                    </div>
+                </div>
+                <x-filament::button color="gray" wire:click="closePhotoPicker">Bezárás</x-filament::button>
+            </div>
+        @endif
     </x-filament::modal>
 </x-filament-panels::page>

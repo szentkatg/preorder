@@ -29,6 +29,21 @@ class CatalogProcessingItem extends Model
         return in_array($this->state, ['proposed', 'review'], true) || $this->isUncertainPhotoWithTarget();
     }
 
+    public function scopeUnassignedPhotos(Builder $query): Builder
+    {
+        return $query->where('kind', 'photos')->whereNotIn('state', ['applied', 'rolled_back'])
+            ->where(fn (Builder $q) => $q->whereNull('product_id')->orWhereNull('color_id')
+                ->orWhereIn('state', ['missing', 'review']))
+            ->where(fn (Builder $q) => $q->whereNull('evidence->method')->orWhere('evidence->method', '!=', 'filename'));
+    }
+
+    public function isUnassignedPhoto(): bool
+    {
+        return $this->kind === 'photos' && ! in_array($this->state, ['applied', 'rolled_back'], true)
+            && ($this->evidence['method'] ?? null) !== 'filename'
+            && (! $this->product_id || ! $this->color_id || in_array($this->state, ['missing', 'review'], true));
+    }
+
     public function isUncertainPhotoWithTarget(): bool
     {
         $ordinal = $this->proposal['ordinal'] ?? null;
@@ -43,5 +58,15 @@ class CatalogProcessingItem extends Model
     public function run(): BelongsTo
     {
         return $this->belongsTo(CatalogProcessingRun::class, 'run_id');
+    }
+
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class);
+    }
+
+    public function color(): BelongsTo
+    {
+        return $this->belongsTo(Color::class);
     }
 }

@@ -26,6 +26,7 @@ Route::middleware('auth:web')->prefix('admin/catalog-processing-files')->name('a
     Route::get('/batch/{batch}/pdf', [CatalogProcessingController::class, 'pdf'])->name('pdf');
     Route::get('/item/{item}/image', [CatalogProcessingController::class, 'image'])->name('image');
     Route::get('/run/{run}/photos', [CatalogProcessingController::class, 'photos'])->name('photos');
+    Route::get('/run/{run}/product/{product}/page', [CatalogProcessingController::class, 'productPage'])->name('product-page');
 });
 
 Route::get('/', function () {

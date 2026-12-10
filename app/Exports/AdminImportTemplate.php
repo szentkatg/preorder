@@ -40,6 +40,13 @@ class AdminImportTemplate implements WithMultipleSheets
             ['Általános', 'Kódok', 'A példakódok helyett a rendszerben használt kódokat add meg. A kódoszlopok szövegesek, hogy a vezető nullák megmaradjanak.'],
             ['Általános', 'Ellenőrzés', 'Először validáld a kitöltött fájlt. Az import meglévő adatokat is felülírhat. Az üres mező nem minden importnál jelenti a régi érték megtartását.'],
         ];
+        if ($this->type === self::PRODUCTS) {
+            $guide[3][2] = 'Először validáld a kitöltött fájlt. Meglévő termék-, szín- és SKU-adatnál az üres cella vagy hiányzó opcionális oszlop megtartja a korábbi értéket.';
+            $guide[] = ['Általános', 'Kifejezett törlés: !!!', 'Opcionális mező törléséhez pontosan !!! legyen a cellában. Példa: exclusivity = !!! törli a jelölést, üres cella megtartja. Nem töröl teljes terméket, színt vagy SKU-t.'];
+            $guide[] = ['Általános', 'Nem törölhető mezők', 'Az azonosítók, kötelező mezők, állapotjelzők és nem üresre állítható sorrendek nem törölhetők: !!! esetén sorhiba lesz. Kikapcsoláshoz vagy nullás sorrendhez 0 szükséges.'];
+            $guide[] = ['Általános', 'Új rekordok', 'Új rekordnál a kötelező adatok szükségesek. Üres active = aktív, új termék üres visible_to_partners = rejtett. A kötelező oszlopfejlécek továbbra is szükségesek.'];
+            $guide[] = ['Általános', 'Számok és képek', 'A 0 és FALSE nem üres érték: felülírja a korábbit. Az image_url üresen megtartja a képeket; !!! az adott modell–szín összes képhivatkozását törli, a képfájlokat nem.'];
+        }
 
         foreach ($this->definitions() as $name => $definition) {
             $sheets[] = new ImportTemplateSheet($name, array_keys($definition['columns']));
@@ -64,15 +71,15 @@ class AdminImportTemplate implements WithMultipleSheets
                     'brand_code' => 'Létező márkakód.',
                     'order_sheet_type_code' => 'Létező rendelőlap-típuskód, pl. T.',
                     'item_main_group_code' => 'Létező főcsoportkód, pl. B03.',
-                    'size_range_code' => 'Létező méretsorkód; a mező üresen is hagyható.',
+                    'size_range_code' => 'Létező méretsorkód. Üresen megmarad; !!! törli a méretsor-kapcsolatot.',
                     'name_hu' => 'A modell neve, pl. EMIRO. Külön angol terméknév nem szükséges.',
-                    'material_composition' => 'Anyagösszetétel, pl. 100% poliészter. Opcionális mező.',
-                    'exclusivity' => 'Modellszintű exkluzivitási megjegyzés, legfeljebb 100 karakter. Opcionális. Hiányzó oszlop esetén megmarad a korábbi érték; üres cella törli. Tájékoztató mező, nem korlátozza a rendelhetőséget.',
-                    'promised_delivery_date' => 'Ígért szállítási határidő. Valódi Excel-dátum, 2027-03-01 vagy 2027.03.01 is használható. Üresen törli a dátumot.',
-                    'catalog_group_name_hu' => 'Katalóguscsoport neve, pl. SIDE BAGS.',
-                    'catalog_group_sort' => 'A katalóguscsoport sorrendje, egész szám.',
-                    'catalog_sort' => 'A modell katalógussorrendje, egész szám.',
-                    'catalog_page' => 'Katalógusoldal, egész szám.',
+                    'material_composition' => 'Anyagösszetétel, pl. 100% poliészter. Üresen megmarad; !!! törli.',
+                    'exclusivity' => 'Modellszintű exkluzivitási megjegyzés, max. 100 karakter. Üresen megmarad; !!! törli. Tájékoztató mező, nem korlátozza a rendelhetőséget.',
+                    'promised_delivery_date' => 'Ígért szállítási határidő. Excel-dátum, 2027-03-01 vagy 2027.03.01. Üresen megmarad; !!! törli a dátumot.',
+                    'catalog_group_name_hu' => 'Katalóguscsoport neve, pl. SIDE BAGS. Üresen megmarad; !!! törli.',
+                    'catalog_group_sort' => 'A katalóguscsoport sorrendje, egész szám. Üresen megmarad; nullázáshoz 0, !!! nem használható.',
+                    'catalog_sort' => 'A modell katalógussorrendje, nem negatív egész szám. Üresen megmarad; !!! törli.',
+                    'catalog_page' => 'Katalógusoldal, egész szám. Üresen megmarad; !!! törli.',
                     'active' => '1 = aktív, 0 = inaktív.',
                 ]],
                 'colors' => ['hint' => 'Kötelező munkalap. Egy sor egy modell egy színállása.', 'columns' => [
@@ -80,13 +87,13 @@ class AdminImportTemplate implements WithMultipleSheets
                     'color_code' => 'Legfeljebb kétkarakteres színkód, pl. 01. Szövegként add meg.',
                     'name_hu' => 'Színnév, pl. NAVY. Külön angol név nem szükséges.',
                     'sort_order' => 'Színsorrend, egész szám.',
-                    'image_url' => 'Teljes kép-URL vagy color-images/ kezdetű útvonal. Üresen nem hoz létre képet.',
+                    'image_url' => 'Teljes kép-URL vagy color-images/ kezdetű útvonal. Üresen megmarad. !!! az adott modell–szín összes képhivatkozását törli, a képfájlokat megtartja.',
                     'active' => '1 = aktív, 0 = inaktív.',
                 ]],
                 'skus' => ['hint' => 'Kötelező munkalap. Egy sor egy modell–szín–méret SKU, illetve gyűjtő SKU.', 'columns' => [
                     'model_code' => 'A kapcsolódó modell kódja.',
                     'color_code' => 'Az ugyanebben a fájlban, a colors lapon megadott színkód.',
-                    'size_code' => 'Létező méretkód. Gyűjtő SKU-nál üres lehet.',
+                    'size_code' => 'Létező méretkód. Meglévő SKU-nál üresen megmarad; !!! törli a méretkapcsolatot. Új gyűjtő SKU-nál üres lehet.',
                     'sku_code' => 'Egyedi SKU-cikkszám. Szövegként add meg.',
                     'sku_name' => 'Az SKU megnevezése.',
                     'type' => 'normal = darabos SKU, assortment = gyűjtő SKU.',
@@ -97,7 +104,7 @@ class AdminImportTemplate implements WithMultipleSheets
                     'color_code' => 'A gyűjtő színkódja.',
                     'assortment_sku_code' => 'A gyűjtő SKU-cikkszáma az ugyanebben a fájlban található skus lapról.',
                     'component_sku_code' => 'A darabos SKU cikkszáma az ugyanebben a fájlban található skus lapról.',
-                    'quantity' => 'Az összetevő darabszáma egy gyűjtőn belül, pozitív egész szám.',
+                    'quantity' => 'Az összetevő darabszáma egy gyűjtőn belül, pozitív egész szám. Meglévő kapcsolatnál üresen megmarad; új kapcsolatnál kötelező. !!! nem használható.',
                 ]],
             ],
             self::PARTNERS => [

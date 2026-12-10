@@ -41,6 +41,60 @@ def distance(first, second):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def filename_identity(name, products):
+    """Use unique filename facts independently, never replace them with a visual guess."""
+    stem = Path(name).stem.upper()
+    compact = normalized(stem)
+    models = []
+    for product in products:
+        code = normalized(product['model_code'])
+        if not code:
+            continue
+        structured = any(compact == code + normalized(color['name']) or
+                         (compact.startswith(code + normalized(color['name'])) and
+                          compact[len(code + normalized(color['name'])):].isdigit())
+                         for color in product['colors'] if normalized(color['name']))
+        if pattern(product['model_code']).search(stem) or structured:
+            models.append(product)
+    result = {'model_identified': len(models) == 1, 'color_identified': False,
+              'product_id': models[0]['id'] if len(models) == 1 else None, 'color_id': None,
+              'issues': []}
+    if len(models) > 1:
+        result['issues'].append('A fájlnév több modellre illeszkedik.')
+    if len(models) != 1:
+        names = {}
+        for product in products:
+            for color in product['colors']:
+                if normalized(color['name']) and pattern(color['name']).search(stem):
+                    names.setdefault(normalized(color['name']), []).append(
+                        {'product_id': product['id'], 'color_id': color['id'], 'name': color['name']})
+        if len(names) == 1:
+            targets = next(iter(names.values()))
+            result.update(color_identified=True, color_name=targets[0]['name'], color_targets=targets)
+        elif len(names) > 1:
+            result['issues'].append('A fájlnév több színre illeszkedik.')
+        return result
+    product = models[0]
+    # Remove the model first: digits in the model must not masquerade as colour codes.
+    rest = pattern(product['model_code']).sub(' ', stem)
+    if rest == stem and compact.startswith(normalized(product['model_code'])):
+        rest = compact[len(normalized(product['model_code'])):]
+    colors = []
+    for color in product['colors']:
+        color_name = normalized(color['name'])
+        structured = color_name and (normalized(rest) == color_name or
+                                     (normalized(rest).startswith(color_name) and
+                                      normalized(rest)[len(color_name):].isdigit()))
+        if (color_name and pattern(color['name']).search(rest)) or structured or (
+                color.get('code') and pattern(color['code']).search(rest)):
+            colors.append(color)
+    if len(colors) == 1:
+        result.update(color_identified=True, color_id=colors[0]['id'], color_name=colors[0]['name'])
+    elif len(colors) > 1:
+        result['issues'].append('A fájlnév több színre illeszkedik.')
+    return result
+
+
 class ModelBackground:
     """Conservative photo-overlay detection; never OCR or a white-only test."""
     def __init__(self, page, max_pixels):
@@ -515,20 +569,48 @@ def process_document(request, doc):
             product = next(p for p in products if p['id'] == candidate['product_id'])
             color = next((c for c in product['colors'] if c['id'] == candidate['color_id']), None)
             candidate['label'] = product['model_code'] + ' / ' + (color['name'] if color else '?')
-        # Exact structured filename is stronger evidence than visual similarity.
-        stem = normalized(Path(source["name"]).stem)
-        exact = []
-        for product in products:
-            for color in product["colors"]:
-                prefix = normalized(product["model_code"] + color["name"])
-                if stem == prefix or (stem.startswith(prefix) and stem[len(prefix):].isdigit()):
-                    exact.append({"product_id": product["id"], "color_id": color["id"], "score": 100, "method": "filename"})
-        best = exact[0] if len(exact) == 1 else (candidates[0] if candidates else {})
-        if len(exact) == 1:
-            candidates = [c for c in candidates if c['product_id'] == best['product_id'] and c['color_id'] == best['color_id']]
+        identity = filename_identity(source['name'], products)
+        color_targets = identity.pop('color_targets', [])
+        if identity['model_identified']:
+            candidates = [c for c in candidates if c['product_id'] == identity['product_id']]
+        if identity['color_identified']:
+            if color_targets:
+                targets = {(t['product_id'], t['color_id']) for t in color_targets}
+                candidates = [c for c in candidates if (c['product_id'], c['color_id']) in targets]
+            else:
+                candidates = [c for c in candidates if c['color_id'] == identity['color_id']]
+        best = dict(candidates[0]) if candidates else {}
+        if identity['model_identified']:
+            best['product_id'] = identity['product_id']
+            # A filename-only model is certain, but the colour still needs human review.
+            best['color_id'] = identity['color_id'] if identity['color_identified'] else None
+            best['score'] = 100 if identity['color_identified'] else None
+        elif identity['color_identified']:
+            identity['color_id'] = best.get('color_id')
+        method = ('filename' if identity['model_identified'] and identity['color_identified'] else
+                  'filename_model' if identity['model_identified'] else
+                  'filename_color' if identity['color_identified'] else 'visual_review')
         photos.append({"source": source["key"], "publish_file": publish_file, "preview_file": preview_file, "best": best, "candidates": candidates[:3],
-                       "method": "filename" if len(exact) == 1 else "visual_review"})
+                       "method": method, 'identity': identity})
+    context_pages = []
+    product_pages = []
+    for product, result in zip(products, results):
+        page = result['page'] or ((product.get('catalog_page') or 0) + int(request.get('page_offset', 0))
+                                  if product.get('catalog_page') else None)
+        if page and 1 <= page <= len(doc):
+            product_pages.append({'product_id': product['id'], 'page': page})
+    for number in sorted({p['page'] for p in product_pages}):
+        check_output(destination, request)
+        name = f'context-page-{number:03d}.jpg'
+        page = doc[number - 1]
+        try:
+            render_page(page, destination / name, 120, request['max_pixels'])
+        finally:
+            page.close()
+        context_pages.append({'page': number, 'file': name})
+    check_output(destination, request)
     return {"photos": photos, "products": results, "duplicates": duplicates, "page_count": len(doc), "warnings": warnings_out,
+            'context_pages': context_pages, 'product_pages': product_pages,
             "excluded_hits": excluded_hits, "background_review_hits": background_review_hits}
 
 

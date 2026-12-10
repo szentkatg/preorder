@@ -7,6 +7,7 @@ use App\Models\Catalog;
 use App\Models\CatalogProcessingBatch;
 use App\Models\CatalogProcessingItem;
 use App\Models\CatalogProcessingRun;
+use App\Models\Product;
 use App\Services\Catalogs\CatalogFiles;
 use App\Services\Catalogs\CatalogProcessor;
 use Illuminate\Http\Request;
@@ -69,6 +70,19 @@ class CatalogProcessingController extends Controller
         abort_unless($info && in_array($info['mime'], ['image/jpeg', 'image/png', 'image/webp'], true), 404);
 
         return response()->file($path, ['Content-Type' => $info['mime'], 'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function productPage(Request $request, CatalogProcessingRun $run, Product $product, CatalogProcessor $processor)
+    {
+        $processor->authorize($request->user('web'));
+        abort_unless($run->operation === 'photos' && $processor->products($run->batch)->whereKey($product->id)->exists(), 404);
+        $page = $processor->photoPage($run, $product);
+        abort_unless($page, 404);
+        $path = $processor->artifact($run, $page['file']);
+        abort_unless(is_file($path) && hash_file('sha256', $path) === $page['sha256'], 404);
+
+        return response()->file($path, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff']);
     }
 

@@ -1,5 +1,30 @@
 # Letölthető admin importminták
 
+## Terméktörzs: üres cellák és kifejezett törlés
+
+A products, colors és skus lapokon a meglévő rekord üres (csak szóközös is)
+cellája vagy hiányzó opcionális oszlopa nem módosítja a korábbi értéket.
+Ez a kötelező mezők értékeire is igaz meglévő rekordnál; új rekordhoz a
+kötelező adatok továbbra is szükségesek. A kötelező fejlécek nem hagyhatók el.
+A numerikus `0` és a logikai `FALSE` valódi megadott érték, nem üres cella.
+
+A pontosan `!!!` tartalmú cella (környező szóköz megengedett) kifejezett
+mezőtörlés. Törölhető: products.size_range_code, catalog_group_name_hu,
+catalog_sort, catalog_page, promised_delivery_date, material_composition,
+exclusivity, valamint skus.size_code és colors.image_url. A kapcsolat törlése nem törli a hivatkozott
+méretet vagy méretsort. Teljes terméket, színt, SKU-t vagy rendelési sort nem töröl.
+Az azonosítók, nevek, kötelező hivatkozások, állapotjelzők, catalog_group_sort,
+colors.sort_order és assortments.quantity esetében a `!!!` sorhibát okoz;
+a hibás modell összes kapcsolódó sora kimarad. A sorrendek nullázásához és
+állapotjelzők kikapcsolásához `0` szükséges, nincs csendes alapértékre állítás.
+
+Az image_url üresen megtartja a meglévő képhivatkozásokat. `!!!` esetén az adott
+modell–szín összes képhivatkozása törlődik; más szín vagy modell hivatkozása nem változik.
+A törölt hivatkozások száma külön statisztika. Képfájlt az import nem töröl.
+Az assortments.quantity meglévő, pontosan azonos modell/szín/gyűjtő/összetevő
+kapcsolatnál üresen megmarad; új kapcsolatnál pozitív egész szám szükséges.
+Új rekordnál az active alapértelmezése aktív, új modell partnerláthatósága rejtett.
+
 ## Terméktörzs: egész számok ellenőrzése és importhibák
 
 A `products` lapon a `catalog_page` (katalógusoldal), `catalog_sort` (modellsorrend)
@@ -29,8 +54,8 @@ tömeges módosítása** művelettel is megadható vagy üresre állítható; ne
 automatikusan a partneroldalon.
 
 A termékimport mintájának `products` lapján az `exclusivity` oszlop használható.
-Opcionális: hiányzó oszlop megtartja a meglévő adatot, jelen lévő üres cella
-törli. Új terméknél alapból üres. A 100 karakteres korlát ékezetes betűkkel is
+Opcionális: hiányzó oszlop vagy üres cella megtartja a meglévő adatot, csak a
+`!!!` törli. Új terméknél alapból üres. A 100 karakteres korlát ékezetes betűkkel is
 karakterszám, nem bájtszám; hosszabb érték validálási hibát okoz, nem csonkolódik.
 Az adminűrlap és a tömeges módosítás ugyanezt a korlátot ellenőrzi.
 

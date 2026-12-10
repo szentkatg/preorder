@@ -178,7 +178,8 @@ class CatalogProcessor
                     'max_pages' => config('catalog-processing.max_pages'), 'max_pixels' => config('catalog-processing.max_pixels'),
                     'max_output_bytes' => config('catalog-processing.max_output_bytes'),
                     'products' => $products->map(fn ($p) => ['id' => $p->id, 'model_code' => $p->model_code, 'name' => $p->name_hu,
-                        'colors' => $p->colors->map(fn ($c) => ['id' => $c->id, 'name' => $c->name_hu])->all()])->all(),
+                        'catalog_page' => $p->catalog_page,
+                        'colors' => $p->colors->map(fn ($c) => ['id' => $c->id, 'code' => $c->code, 'name' => $c->name_hu])->all()])->all(),
                     'images' => collect($batch->images)->map(fn ($i) => array_replace($i, ['path' => $this->files->path($i['path'])]))->all()];
                 file_put_contents($directory.'/request.json', json_encode($request, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
                 $process = new Process([(string) config('catalog-processing.python'),
@@ -202,6 +203,9 @@ class CatalogProcessor
                 'duplicates' => $result['duplicates'] ?? [], 'checked_models' => $products->count(),
                 'matched_models' => $result['matched_models'] ?? null, 'text_characters' => $result['text_characters'] ?? null,
                 'contents' => $result['contents'] ?? [],
+                'context_pages' => collect($result['context_pages'] ?? [])->map(fn ($page) => $page + [
+                    'sha256' => hash_file('sha256', $this->artifact($run, $page['file']))])->all(),
+                'product_pages' => $result['product_pages'] ?? [],
                 'excluded_model_hits' => count($result['excluded_hits'] ?? []),
                 'background_review_hits' => count($result['background_review_hits'] ?? []),
                 'warnings' => array_slice($result['warnings'] ?? [], 0, 100)]]);
@@ -281,10 +285,47 @@ class CatalogProcessor
                 'proposal' => ['product_id' => $product?->id, 'color_id' => $color?->id, 'ordinal' => $ordinal,
                     'filename' => $product && $color ? $this->filename($product->model_code, $color->name_hu, $ordinal) : null],
                 'evidence' => ['source' => $source, 'method' => $row['method'], 'score' => $best['score'] ?? null,
+                    'identity' => $row['identity'] ?? [],
                     'publish_file' => $row['publish_file'], 'publish_sha256' => hash_file('sha256', $this->artifact($run, $row['publish_file'])),
                     'preview_file' => $row['preview_file'],
                     'candidates' => $row['candidates'], 'note' => 'A képi hasonlóság nem bizonyíték; ellenőrizze a modellt és a színt.']]);
         }
+    }
+
+    public function photoPage(CatalogProcessingRun $run, Product $product): ?array
+    {
+        if (isset($run->summary['cleanup'])) {
+            return null;
+        }
+        $number = collect($run->summary['product_pages'] ?? [])->firstWhere('product_id', $product->id)['page'] ?? null;
+        $page = collect($run->summary['context_pages'] ?? [])->firstWhere('page', $number);
+
+        return $page ? $page + ['url' => route('admin.catalog-processing.product-page', [$run, $product])] : null;
+    }
+
+    public function assignPhoto(User $user, CatalogProcessingRun $run, int $itemId, int $productId, int $colorId): void
+    {
+        $this->authorize($user);
+        DB::transaction(function () use ($user, $run, $itemId, $productId, $colorId) {
+            $run = CatalogProcessingRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            $this->assertReady($run);
+            $this->assertContext($run->batch);
+            $product = $this->products($run->batch)->findOrFail($productId);
+            if (! $product->colors()->whereKey($colorId)->exists()) {
+                throw ValidationException::withMessages(['photoColorId' => 'Válasszon a modellhez tartozó színt.']);
+            }
+            $item = $run->items()->find($itemId);
+            if (! $item || ! $item->isUnassignedPhoto()) {
+                throw ValidationException::withMessages(['photoChoice' => 'Ezt a képet időközben már hozzárendelték. Válasszon másikat.']);
+            }
+            $used = $run->items()->where('kind', 'photos')->where('product_id', $productId)->where('color_id', $colorId)
+                ->whereKeyNot($item->id)->whereNotIn('state', ['rolled_back'])->get()->pluck('proposal.ordinal')->all();
+            $ordinal = 0;
+            while (in_array($ordinal, $used, false) && $ordinal <= 999) {
+                $ordinal++;
+            }
+            $this->editItem($user, $item, ['product_id' => $productId, 'color_id' => $colorId, 'ordinal' => $ordinal]);
+        });
     }
 
     private function pageProposal(CatalogProcessingRun $run, array $result): void
@@ -309,6 +350,7 @@ class CatalogProcessor
             ->whereHas('run', fn ($q) => $q->whereIn('status', ['ready', 'applied']))
             ->orderByDesc('id')->get()->unique(fn ($i) => $i->product_id.':'.$i->color_id.':'.$i->proposal['ordinal']);
         $slots = [];
+        $publishedRunExists = [];
         foreach ($photos as $photo) {
             $product = $this->products($run->batch)->find($photo->product_id);
             if (! $product || ! $product->colors()->whereKey($photo->color_id)->exists()) {
@@ -316,6 +358,16 @@ class CatalogProcessor
             }
             $sort = (int) $photo->proposal['ordinal'] + 1;
             $existing = ColorImage::where('product_id', $photo->product_id)->where('color_id', $photo->color_id)->where('sort_order', $sort)->get();
+            // Deleting a newer workspace must not resurrect an older package on
+            // the next URL scan. The accepted master URL remains authoritative.
+            if ($existing->count() === 1 && preg_match('~(?:^|/)product-images/catalog-run-([1-9][0-9]*)/~', $existing->first()->image_url, $owner)
+                && (int) $owner[1] > $photo->run_id) {
+                $ownerId = (int) $owner[1];
+                $publishedRunExists[$ownerId] ??= CatalogProcessingRun::whereKey($ownerId)->exists();
+                if (! $publishedRunExists[$ownerId]) {
+                    continue;
+                }
+            }
             $url = $photo->applied['image_url'];
             $before = $existing->count() === 1 ? $this->imageValues($existing->first()) : [];
             $proposal = ['product_id' => $photo->product_id, 'color_id' => $photo->color_id,
@@ -344,6 +396,7 @@ class CatalogProcessor
         DB::transaction(function () use ($item, $data, $user) {
             $run = CatalogProcessingRun::whereKey($item->run_id)->lockForUpdate()->firstOrFail();
             $this->assertReady($run);
+            $item->refresh();
             if (in_array($item->state, ['applied', 'rolled_back'], true)) {
                 $this->invalid('Már alkalmazott javaslat nem szerkeszthető.');
             }
@@ -372,10 +425,30 @@ class CatalogProcessor
                 $evidence['manual_metadata'] = true;
                 $item->update(['before' => $before, 'proposal' => array_replace($item->proposal, $values), 'state' => 'proposed', 'evidence' => $evidence]);
             } elseif ($item->kind === 'photos') {
-                $values = validator($data, ['product_id' => 'required|integer', 'color_id' => 'required|integer',
-                    'ordinal' => 'required|integer|min:0|max:999'])->validate();
-                $product = $this->products($run->batch)->findOrFail($values['product_id']);
-                $color = $product->colors()->findOrFail($values['color_id']);
+                $values = validator(['edit' => $data], [
+                    'edit.product_id' => 'bail|required|integer|min:1',
+                    'edit.color_id' => 'bail|required|integer|min:1',
+                    'edit.ordinal' => 'bail|required|integer|min:0|max:999',
+                ], [
+                    'edit.product_id.required' => 'Válasszon modellt.',
+                    'edit.product_id.integer' => 'Válasszon érvényes modellt.',
+                    'edit.product_id.min' => 'Válasszon érvényes modellt.',
+                    'edit.color_id.required' => 'Válasszon színt a kijelölt modellhez.',
+                    'edit.color_id.integer' => 'Válasszon érvényes színt a kijelölt modellhez.',
+                    'edit.color_id.min' => 'Válasszon érvényes színt a kijelölt modellhez.',
+                    'edit.ordinal.required' => 'Adja meg a képsorszámot.',
+                    'edit.ordinal.integer' => 'A képsorszám 0 és 999 közötti egész szám legyen.',
+                    'edit.ordinal.min' => 'A képsorszám 0 és 999 közötti egész szám legyen.',
+                    'edit.ordinal.max' => 'A képsorszám 0 és 999 közötti egész szám legyen.',
+                ])->validate()['edit'];
+                $product = $this->products($run->batch)->find($values['product_id']);
+                if (! $product) {
+                    throw ValidationException::withMessages(['edit.product_id' => 'A kiválasztott modell nem érhető el ebben a katalógusban. Válasszon másik modellt.']);
+                }
+                $color = $product->colors()->find($values['color_id']);
+                if (! $color) {
+                    throw ValidationException::withMessages(['edit.color_id' => 'A kiválasztott szín nem tartozik a kijelölt modellhez, vagy már nem elérhető. Válasszon másik színt.']);
+                }
                 $proposal = ['product_id' => $product->id, 'color_id' => $color->id, 'ordinal' => (int) $values['ordinal'],
                     'filename' => $this->filename($product->model_code, $color->name_hu, (int) $values['ordinal'])];
                 $item->update(['product_id' => $product->id, 'color_id' => $color->id, 'proposal' => $proposal, 'state' => 'proposed', 'evidence' => $evidence]);

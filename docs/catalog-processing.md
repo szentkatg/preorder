@@ -37,7 +37,34 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 
 ### 1. Fotók párosítása és átnevezése
 
-- Strukturált fájlnévnél a modell/szín egyezése erősebb, mint a képi hasonlóság.
+- A fájlnévben egyértelműen szereplő törzsbeli modellkód az elsődleges: a kód
+  kötőjellel és nélküle, a fájlnév részeként is felismerhető. A fájlnévből
+  azonosított modell előre ki van választva, külön **Modell azonosított** jelzéssel.
+  Ha a modell színneve vagy színkódja is egyértelmű, külön **Szín azonosított**
+  jelzés jelenik meg. A képi hasonlóság ezeket nem írja felül. Csak modellkód
+  esetén a színt kézzel kell kiválasztani; a kapcsolódó képi jelöltek az adott
+  modellre szűkülnek. Több illeszkedő modell vagy szín nem minősül biztos adatnak.
+  Ha csak egyértelmű színnév szerepel a fájlnévben, a képi jelöltek erre a színre
+  szűkülnek; ez önmagában nem jelenti a modell biztos felismerését. Önálló
+  színkódot csak ismert modell mellett értelmezünk, mert modellenként eltérhet.
+- A lista keresője fájlnév-, modellkód- és terméknévtöredékre szűr. A keresés
+  mezőelhagyásra vagy Enterre frissül. Az oldalméret 25, 50 vagy 100 találat;
+  a kijelölés ugyanazt a szűrést követi, nem csak az aktuális találati oldalt.
+- A **Kép nélküli termékek** listába a munkamenet szezon/márka/rendelőlaptípus
+  hatókörének azok a modelljei kerülnek, amelyekre az aktuális fotófutás nem
+  tartalmaz modelljavaslatot. A meglévő törzsbeli képeket ez nem törli.
+  A **Kép keresése** ablakban kiválasztható a szín és a még szabad fotó.
+  A gyenge, meg nem erősített képi javaslat is szabad; a biztos fájlnévpárosítás,
+  a kézzel mentett vagy már alkalmazott kép nem választható újra.
+  A galéria fájlnévtöredékre kereshető és lapozható. A mentés naplózott javaslat,
+  nem azonnali törzsfrissítés, és a következő szabad képsorszámot kapja.
+- A képválasztó mellett a feltöltött PDF releváns oldala látható, nagyítható.
+  Először a PDF-ben talált modellhelyet használja, ennek hiányában a törzsbeli
+  katalógusoldalt és a munkamenet oldaleltolását. A 120 DPI-s privát oldalképek
+  a fotóelőnézet készítésekor, a háttérben keletkeznek, a futás tárhelykorlátjával.
+  Nem kell előbb a 3. műveletet közzétenni. Korábbi futáshoz új 1. fotóelőnézetet
+  kell indítani; a korábbi elfogadott párosításokat nem módosítjuk automatikusan.
+  Takarítás után ezek az előnézetek sem használhatók, a közzétett képek megmaradnak.
 - Ismeretlen fájlnévnél a katalógusban szereplő képek megjelenése, a közeli
   modellkódok és színnevek alapján ajánl párosítást. A 0–100 érték heurisztikus
   hasonlóság, **nem valószínűség vagy bizonyított egyezés**.
@@ -52,6 +79,10 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
   nem szereplő fotó téves javaslatot is eredményezhet. Ellenőrzés kötelező.
 - Bélyegképek és a legközelebbi képi jelöltek láthatók. Kézzel módosítható a
   modell, szín és képsorszám. 0 = elsődleges, 1, 2… = további fotók.
+  Modellváltáskor a korábbi színválasztás kiürül, akkor is, ha a két modellnek
+  azonos nevű színe van. Válassza ki újra az új modell színét. Hiányzó,
+  megszűnt vagy másik modellhez tartozó színnél a javítóablak mezőhibát mutat,
+  nem általános oldalbetöltési hibát. A hibás javaslat nem mentődik el.
 - Fájlnév: kötőjelek/szóközök nélküli nagybetűs modellkód, `_`, ASCII-ra
   alakított nagybetűs színnév, opcionális `_1` utótag, `.jpg`.
 - JPEG-re kódolás: EXIF-tájolás alkalmazása, átlátszóság fehérre alakítása.
@@ -187,6 +218,22 @@ hivatkozások megmaradnak. Közvetlenül használt fotócsomag csak a hivatkozá
 visszavonása után vonható vissza. Takarítás külön, ellenőrzött művelet legyen.
 
 ## Tárhelytakarítás
+
+- A munkamenetválasztó mellett a **Teljes munkamenet törlése** gomb egyetlen
+  megerősítéssel törli az adott munkamenet összes futását, feldolgozási tételét,
+  privát munkakönyvtárát és feltöltött forrásait. Nem kell előbb futásonként
+  takarítani. Futás nélküli és már korábban kitakarított munkamenet is törölhető.
+  A megerősítés a munkamenetet, futás-/tételszámot, fájlokat, MB-ot és pontos
+  privát célkönyvtárakat mutatja. A művelet nem törli a terméktörzset,
+  képhivatkozásokat vagy bármely közzétett fotót, katalógus-PDF-et, oldalképet.
+  Az alkalmazott hozzárendelések megmaradnak, a még csak javasolt párosítások
+  és a visszavonáshoz szükséges futási előzmények végleg elvesznek. A törlésről
+  csak egy rövid szervernapló-bejegyzés készül, a futásadatok nem maradnak meg.
+  Másik munkamenet által használt forráskönyvtár nem törölhető.
+  Részleges fájlrendszer- vagy adatbázishibánál a munkamenet újrapróbálhatóan
+  megmarad, előnézetei nem alkalmazhatók. Sikeres törlés után eltűnik a listából.
+  A későbbi 4. fotóhivatkozás-vizsgálat nem hozza vissza egy régebbi futás képét
+  a törölt, újabb munkamenetben elfogadott és a törzsben megtartott kép helyére.
 
 - A kiválasztott, nem futó futásnál a **Futás munkafájljainak törlése** gomb
   megerősítés előtt megmutatja a pontos privát könyvtárat, fájldarabszámot és MB-ot.
