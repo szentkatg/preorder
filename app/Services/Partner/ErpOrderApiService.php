@@ -105,8 +105,12 @@ class ErpOrderApiService
         // The claim is committed before POST. No database lock is held across the network.
         $result = ['status' => 'uncertain', 'http_status' => null, 'erp_sordid' => null, 'message' => __('partner.erp_api_uncertain')];
         try {
+            $verifyCertificate = $this->verifyCertificate($settings);
+            if (! $verifyCertificate) {
+                Log::warning('ERP order API certificate verification disabled for the approved staging endpoint', ['attempt_id' => $attempt->id]);
+            }
             $response = Http::acceptJson()->asJson()->withHeaders(['Authorization' => $authorization])
-                ->connectTimeout(5)->timeout(30)->withOptions(['allow_redirects' => false, 'verify' => true])
+                ->connectTimeout(5)->timeout(30)->withOptions(['allow_redirects' => false, 'verify' => $verifyCertificate])
                 ->post($settings->endpoint_url, $payload);
             $json = $response->json();
             $sordid = is_array($json) ? ($json['sordid'] ?? null) : null;
@@ -153,6 +157,16 @@ class ErpOrderApiService
         }
 
         return $result;
+    }
+
+    private function verifyCertificate(ErpOrderApiSetting $settings): bool
+    {
+        // Explicitly requested temporary exception (2026-12-10) for the test ERP's
+        // internal-name certificate. Never weaken production or any other URL.
+        return ! app()->environment('staging') || ! in_array((string) $settings->endpoint_url, [
+            'https://194.149.43.250/api/Order/create',
+            'https://194.149.43.250:443/api/Order/create',
+        ], true);
     }
 
     private function settings(): ErpOrderApiSetting

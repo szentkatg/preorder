@@ -29,6 +29,7 @@ use App\Models\User;
 use App\Services\Partner\ErpOrderApiPayload;
 use App\Services\Partner\ErpOrderApiService;
 use Carbon\CarbonImmutable;
+use GuzzleHttp\Psr7\Uri;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -401,6 +402,41 @@ class ErpOrderApiTest extends TestCase
         $this->assertSame('uncertain', $this->send()['status']);
         Http::assertSentCount(1);
         Http::assertNotSent(fn ($request) => str_contains($request->url(), 'other.example.test'));
+    }
+
+    #[DataProvider('tlsVerificationCases')]
+    public function test_tls_exception_is_limited_to_the_exact_approved_staging_endpoint(string $environment, string $url, bool $verify): void
+    {
+        $this->app->detectEnvironment(fn () => $environment);
+        ErpOrderApiSetting::current()->update(['endpoint_url' => $url]);
+        $this->apiStub = function ($request, $options) use ($url, $verify) {
+            $this->assertSame((string) new Uri($url), $request->url());
+            $this->assertSame($verify, $options['verify']);
+            $this->assertFalse($options['allow_redirects']);
+            $this->assertSame(['Bearer private-test-token'], $request->header('Authorization'));
+
+            return Http::response(['success' => true, 'sordid' => 331330], 200);
+        };
+
+        $this->assertSame('success', $this->send()['status']);
+        Http::assertSentCount(1);
+    }
+
+    public static function tlsVerificationCases(): array
+    {
+        return [
+            'approved staging endpoint' => ['staging', 'https://194.149.43.250/api/Order/create', false],
+            'approved staging endpoint explicit port' => ['staging', 'https://194.149.43.250:443/api/Order/create', false],
+            'production retains verification' => ['production', 'https://194.149.43.250/api/Order/create', true],
+            'production explicit port retains verification' => ['production', 'https://194.149.43.250:443/api/Order/create', true],
+            'local retains verification' => ['local', 'https://194.149.43.250/api/Order/create', true],
+            'testing retains verification' => ['testing', 'https://194.149.43.250/api/Order/create', true],
+            'other staging host' => ['staging', 'https://erp.example.test/orders', true],
+            'other staging port' => ['staging', 'https://194.149.43.250:19620/api/Order/create', true],
+            'other staging path' => ['staging', 'https://194.149.43.250/api/Order/other', true],
+            'staging query is not allowlisted' => ['staging', 'https://194.149.43.250/api/Order/create?other=1', true],
+            'similar staging host is not allowlisted' => ['staging', 'https://194.149.43.250.other.test/api/Order/create', true],
+        ];
     }
 
     public function test_timeout_requires_a_new_confirmation_but_allows_an_explicit_resend(): void

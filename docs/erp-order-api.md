@@ -21,6 +21,20 @@ Admin: **Rendszerbeállítások → ERP rendelés API**.
   Kapcsolódási időkorlát: 5 másodperc; teljes kérés: 30 másodperc.
 - A beállítás mentése nem indít próbaküldést. Titkot ne küldjünk chatben.
 
+### Ideiglenes teszt-ERP tanúsítványkivétel
+
+2026-12-10-i kifejezett kérésre **csak `staging` környezetben**, kizárólag a
+`https://194.149.43.250/api/Order/create` végpontnál (az explicit `:443` porttal
+megadott változatánál is) kikapcsolt a TLS-tanúsítvány ellenőrzése. A kapcsolat
+továbbra is HTTPS, de a szerver hitelességét és a tanúsítvány névegyezését nem
+ellenőrzi; ez közbeékelődéses támadás kockázatával jár. Minden ilyen küldéshez
+figyelmeztetés kerül az alkalmazásnaplóba, hitelesítési adat nélkül.
+
+Éles környezetben, a NAS-on és bármely más URL-nél az ellenőrzés bekapcsolva marad.
+Az átirányítás továbbra is tiltott, automatikus újrapróbálás nincs. Megfelelő
+tanúsítvány és API-domain beállítása után ezt az ideiglenes kódkivételt el kell
+távolítani. A telepítés önmagában nem küld be és nem küld újra rendelést.
+
 ## Használat
 
 Egyszerre legfeljebb 1000, az aktuális szezonban elérhető rendelés jelölhető ki.
