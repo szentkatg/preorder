@@ -34,11 +34,14 @@ class ErpOrderApiService
         ])->all()];
     }
 
-    public function prepare(array $entries, string $note, bool $resend, int $revision, array $overrides = []): array
+    public function prepare(array $entries, string $note, bool $resend, int $revision, array $overrides = [], ?string $priceSource = null): array
     {
         $current = $this->preview(array_column($entries, 'id'));
         $overrides = app(ErpOrderApiPayload::class)->normalizeOverrides($overrides);
-        if ($overrides !== [] && count($current['orders']) !== 1) {
+        if ($priceSource !== null) {
+            $priceSource = app(ErpOrderApiPricing::class)->normalize($priceSource);
+        }
+        if (($overrides !== [] || $priceSource !== null) && count($current['orders']) !== 1) {
             $this->fail(__('partner.erp_api_override_single_only'));
         }
         if ($current['revision'] !== $revision) {
@@ -54,8 +57,8 @@ class ErpOrderApiService
             if ($entry['previous'] && ! $resend) {
                 $this->fail(__('partner.erp_api_resend_required'));
             }
-            $payload = app(ErpOrderApiPayload::class)->build($entry['id'], $note, $overrides);
-            $result[] = $entry + ['payload_hash' => app(ErpOrderApiPayload::class)->hash($payload), 'overrides' => $overrides];
+            $payload = app(ErpOrderApiPayload::class)->build($entry['id'], $note, $overrides, $priceSource ?? 'order');
+            $result[] = $entry + ['payload_hash' => app(ErpOrderApiPayload::class)->hash($payload), 'overrides' => $overrides, 'price_source' => $priceSource];
         }
 
         return $result;
@@ -91,7 +94,7 @@ class ErpOrderApiService
                 $this->fail(__('partner.erp_api_resend_required'));
             }
             $overrides = app(ErpOrderApiPayload::class)->normalizeOverrides($entry['overrides'] ?? []);
-            $payload = app(ErpOrderApiPayload::class)->build($order->id, $note, $overrides);
+            $payload = app(ErpOrderApiPayload::class)->build($order->id, $note, $overrides, $entry['price_source'] ?? 'order');
             $hash = app(ErpOrderApiPayload::class)->hash($payload);
             if (! hash_equals($entry['payload_hash'], $hash)) {
                 $this->fail(__('partner.erp_api_payload_changed'));
@@ -99,6 +102,16 @@ class ErpOrderApiService
             if ($last?->status === 'sending') {
                 $last->update(['status' => 'uncertain', 'message' => __('partner.erp_api_uncertain'), 'finished_at' => now()]);
             }
+            $descriptions = [];
+            if ($overrides !== []) {
+                $descriptions[] = __('partner.erp_api_target_audit', [
+                    'partner' => $payload['Create']['Partnid'], 'address' => $payload['Create']['ShippingAddrid'], 'type' => $payload['Create']['Sorddocid'],
+                ]);
+            }
+            if (($entry['price_source'] ?? null) !== null) {
+                $descriptions[] = app(ErpOrderApiPricing::class)->description($entry['price_source'], $payload['Create']['Cart']['Curid']);
+            }
+            $description = mb_substr(implode(' ', $descriptions), 0, 600);
             $attempt = ErpOrderApiAttempt::create([
                 'request_id' => (string) Str::uuid(), 'order_id' => $order->id, 'reference_number' => $order->reference_number,
                 'partner_code' => $overrides['partner_code'] ?? $order->partner->erp_partner_code,
@@ -106,22 +119,19 @@ class ErpOrderApiService
                 'partner_user_id' => $partner->id, 'admin_user_id' => $admin->id, 'user_name' => $partner->name,
                 'user_email' => $partner->email, 'ip_address' => request()->ip(), 'settings_revision' => $revision,
                 'payload_hash' => $hash, 'resend_confirmed' => $resend, 'status' => 'sending', 'started_at' => now(),
-                'message' => $overrides !== [] ? __('partner.erp_api_target_audit', [
-                    'partner' => $payload['Create']['Partnid'], 'address' => $payload['Create']['ShippingAddrid'], 'type' => $payload['Create']['Sorddocid'],
-                ]) : null,
+                'message' => $description !== '' ? $description : null,
             ]);
 
             return [$attempt, $payload];
         });
         // The claim is committed before POST. No database lock is held across the network.
         $result = ['status' => 'uncertain', 'http_status' => null, 'erp_sordid' => null, 'message' => __('partner.erp_api_uncertain')];
-        $targetDescription = ($entry['overrides'] ?? []) !== [] ? __('partner.erp_api_target_audit', [
-            'partner' => $payload['Create']['Partnid'], 'address' => $payload['Create']['ShippingAddrid'], 'type' => $payload['Create']['Sorddocid'],
-        ]) : '';
+        $targetDescription = (string) $attempt->message;
         try {
             if ($targetDescription !== '') {
                 Log::info('ERP order API sending-only destination', ['attempt_id' => $attempt->id,
-                    'partnid' => $payload['Create']['Partnid'], 'shipping_addrid' => $payload['Create']['ShippingAddrid'], 'sorddocid' => $payload['Create']['Sorddocid']]);
+                    'partnid' => $payload['Create']['Partnid'], 'shipping_addrid' => $payload['Create']['ShippingAddrid'], 'sorddocid' => $payload['Create']['Sorddocid'],
+                    'price_source' => $entry['price_source'] ?? 'order', 'currency' => $payload['Create']['Cart']['Curid']]);
             }
             $verifyCertificate = $this->verifyCertificate($settings);
             if (! $verifyCertificate) {
@@ -166,7 +176,7 @@ class ErpOrderApiService
                         $order->update(['sordid' => $result['erp_sordid'], 'status' => Order::STATUS_LOADED]);
                         if ($beforeStatus !== Order::STATUS_LOADED) {
                             app(OrderStatusAuditRecorder::class)->transition($order, $partner, $beforeStatus, 'erp_loaded', false,
-                                ($entry['overrides'] ?? []) !== [] ? 'erp_sheet' : 'erp_api');
+                                ($entry['overrides'] ?? []) !== [] || ($entry['price_source'] ?? null) !== null ? 'erp_sheet' : 'erp_api');
                         }
                     } else {
                         $result['status'] = 'accepted_order_missing';

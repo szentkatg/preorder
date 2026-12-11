@@ -7,7 +7,7 @@
                 <h2 id="erp-api-heading" class="text-lg font-semibold">{{ __($sheetOrderId !== null ? 'partner.erp_api_send_order' : 'partner.erp_api_send_selected') }}</h2>
                 @if (! $batch['started'])
                     <p class="mt-3">{{ __('partner.erp_api_confirm', ['count' => count($batch['orders'])]) }}</p>
-                    <p class="mt-2 text-sm text-gray-600">{{ __('partner.erp_api_price_hint') }}</p>
+                    <p class="mt-2 text-sm text-gray-600">{{ __($sheetOrderId !== null ? 'partner.erp_api_sheet_price_hint' : 'partner.erp_api_price_hint') }}</p>
                     <form wire:submit="start" class="mt-4 space-y-4">
                         @if($sheetOrderId !== null)
                             <fieldset class="rounded border border-indigo-200 bg-indigo-50 p-3" data-erp-api-overrides>
@@ -30,6 +30,17 @@
                                         @error('overrides.order_type')<span role="alert" class="block text-sm text-red-700">{{ $message }}</span>@enderror
                                     </label>
                                 </div>
+                                <label class="mt-3 block" for="erp-api-price-source">{{ __('partner.erp_api_price_source') }}
+                                    <select id="erp-api-price-source" wire:model="priceSource" required class="mt-1 w-full rounded border" data-erp-api-price-source>
+                                        <option value="order">{{ __('partner.erp_api_prices_order') }}</option>
+                                        <option value="none">{{ __('partner.erp_api_prices_none') }}</option>
+                                        <optgroup label="{{ __('partner.erp_api_price_lists') }}">
+                                            @foreach($priceLists as $value => $label)<option value="{{ $value }}">{{ $label }}</option>@endforeach
+                                        </optgroup>
+                                    </select>
+                                </label>
+                                <p class="mt-1 text-sm text-gray-600">{{ __('partner.erp_api_price_source_hint') }}</p>
+                                @error('priceSource')<p role="alert" class="text-red-700">{{ $message }}</p>@enderror
                                 @error('overrides')<p role="alert" class="text-red-700">{{ $message }}</p>@enderror
                             </fieldset>
                         @endif

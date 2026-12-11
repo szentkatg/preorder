@@ -6,6 +6,7 @@ use App\Livewire\Partner\Concerns\RequiresSelectedPartnerSeason;
 use App\Models\OrderType;
 use App\Services\Partner\ErpOrderApiAuthorization;
 use App\Services\Partner\ErpOrderApiPayload;
+use App\Services\Partner\ErpOrderApiPricing;
 use App\Services\Partner\ErpOrderApiService;
 use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\PartnerSeasonContext;
@@ -34,6 +35,8 @@ class OrderErpApiSubmission extends Component
 
     public array $overrides = [];
 
+    public string $priceSource = 'order';
+
     public function boot(): void
     {
         app()->setLocale((string) session('partner.locale', 'hu'));
@@ -60,6 +63,7 @@ class OrderErpApiSubmission extends Component
         $this->resetValidation();
         $this->note = '';
         $this->confirmResend = false;
+        $this->priceSource = 'order';
         $this->overrides = $this->sheetOrderId !== null ? array_intersect_key($preview['orders'][0],
             array_flip(['partner_code', 'address_code', 'order_type'])) : [];
         $this->batch = $preview + ['started' => false, 'running' => false, 'position' => 0, 'results' => [],
@@ -78,7 +82,8 @@ class OrderErpApiSubmission extends Component
             $this->validate(['overrides.partner_code' => 'required|string', 'overrides.address_code' => 'required|string', 'overrides.order_type' => 'required|string']);
             $overrides = app(ErpOrderApiPayload::class)->normalizeOverrides($this->overrides);
         }
-        $entries = app(ErpOrderApiService::class)->prepare($this->batch['orders'], $this->note, $this->confirmResend, $this->batch['revision'], $overrides);
+        $priceSource = $this->sheetOrderId !== null ? app(ErpOrderApiPricing::class)->normalize($this->priceSource) : null;
+        $entries = app(ErpOrderApiService::class)->prepare($this->batch['orders'], $this->note, $this->confirmResend, $this->batch['revision'], $overrides, $priceSource);
         $this->batch['orders'] = $entries;
         $this->batch['note'] = $this->note;
         $this->batch['resend'] = $this->confirmResend;
@@ -113,6 +118,7 @@ class OrderErpApiSubmission extends Component
         $this->note = '';
         $this->confirmResend = false;
         $this->overrides = [];
+        $this->priceSource = 'order';
         $this->resetValidation();
     }
 
@@ -125,6 +131,8 @@ class OrderErpApiSubmission extends Component
     public function render()
     {
         return view('livewire.partner.order-erp-api-submission', ['orderTypes' => $this->sheetOrderId !== null
-            ? OrderType::where('active', true)->orderBy('code')->get() : collect()]);
+            ? OrderType::where('active', true)->orderBy('code')->get() : collect(),
+            'priceLists' => $this->sheetOrderId !== null && $this->batch !== [] && ! $this->batch['started']
+                ? app(ErpOrderApiPricing::class)->options((int) $this->seasonId) : []]);
     }
 }

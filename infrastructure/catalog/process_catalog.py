@@ -41,6 +41,12 @@ def distance(first, second):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def model_code_without_season(value):
+    code = normalized(value)
+    base = re.sub(r'[WS][0-9]{2}$', '', code)
+    return base if base != code and len(base) >= 4 else None
+
+
 def filename_identity(name, products):
     """Use unique filename facts independently, never replace them with a visual guess."""
     stem = Path(name).stem.upper()
@@ -54,18 +60,31 @@ def filename_identity(name, products):
         return bool(value) and any(value == field or (len(value) >= 4 and
             re.search(re.escape(value) + r'(?![0-9])', field)) for field in fields)
 
-    models = []
-    for product in products:
-        code = normalized(product['model_code'])
+    def matches_code(product, value, without_season=False):
+        code = normalized(value)
         if not code:
-            continue
+            return False
+        boundary = pattern(code)
+        if without_season:
+            # An explicit but different season is not a seasonless filename.
+            # The full-code pass already handles a matching W27 / S27 suffix.
+            boundary = re.compile(boundary.pattern + r'(?![\s_-]*[WS][0-9]{2}(?![A-Z0-9]))', re.I)
         structured = any(compact == code + normalized(color['name']) or
                          (compact.startswith(code + normalized(color['name'])) and
                           compact[len(code + normalized(color['name'])):].isdigit())
                          for color in product['colors'] if normalized(color['name']))
-        if pattern(product['model_code']).search(stem) or structured or field_contains(product['model_code']):
-            models.append(product)
+        return bool(boundary.search(stem) or structured or (not without_season and field_contains(value)))
+
+    models = [product for product in products if matches_code(product, product['model_code'])]
     model_source = 'code'
+    if not models:
+        model_source = 'code_without_season'
+        # products is the server-scoped catalogue snapshot (season/brand/sheet).
+        # Keep all matches: collisions must stay ambiguous, even if a name fits.
+        for product in products:
+            base = model_code_without_season(product['model_code'])
+            if base and matches_code(product, base, without_season=True):
+                models.append(product)
     if not models:
         model_source = 'name'
         models = [product for product in products if normalized(product.get('name') or '') and
@@ -90,10 +109,12 @@ def filename_identity(name, products):
         return result
     product = models[0]
     # Remove the model first: digits in the model must not masquerade as colour codes.
-    rest = '_'.join(normalized(part).replace(normalized(product['model_code']), '')
+    matched_code = model_code_without_season(product['model_code']) if model_source == 'code_without_season' else product['model_code']
+    rest = pattern(matched_code).sub(' ', stem)
+    rest = '_'.join(normalized(part).replace(normalized(matched_code), '')
                     .replace(normalized(product.get('name', '')), '') if product.get('name') else
-                    normalized(part).replace(normalized(product['model_code']), '')
-                    for part in stem.split('_'))
+                    normalized(part).replace(normalized(matched_code), '')
+                    for part in rest.split('_'))
     colors = []
     for color in product['colors']:
         color_name = normalized(color['name'])

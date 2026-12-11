@@ -91,6 +91,80 @@ class CatalogWorkerTest(unittest.TestCase):
         # A name may not be manufactured by concatenating unrelated underscore fields.
         self.assertFalse(worker.filename_identity('studio_EM_IR_O_front.jpg', products)['model_identified'])
 
+    def test_seasonless_codes_identify_the_reported_front_and_back_files_and_colors(self):
+        products = [{'id': 1594, 'model_code': 'T03125W27', 'name': 'SENFRIDO-D', 'colors': [
+            {'id': 1, 'code': '01', 'name': 'BLACK'}, {'id': 2, 'code': '02', 'name': 'KHAKI'}]},
+            {'id': 2, 'model_code': 'S09022W27', 'name': 'OTTAWA-D', 'colors': [{'id': 3, 'code': '01', 'name': 'KHAKI'}]}]
+        for name, color in [('1_T03125_E_BLACK.jpg', 1), ('1-T03125_H_BLACK.jpg', 1),
+                            ('T03125_E_KHAKI.jpg', 2), ('T03125_H_KHAKI.jpg', 2),
+                            ('shot_T03-125_E_BLACK.jpg', 1), ('T03125BLACK2.jpg', 1)]:
+            with self.subTest(name=name):
+                identity = worker.filename_identity(name, products)
+                self.assertEqual((1594, color), (identity['product_id'], identity['color_id']))
+                self.assertTrue(identity['model_identified'])
+                self.assertTrue(identity['color_identified'])
+                self.assertEqual('code_without_season', identity['model_source'])
+        identity = worker.filename_identity('T03125_E.jpg', products)
+        self.assertTrue(identity['model_identified'])
+        self.assertFalse(identity['color_identified'])
+
+    def test_full_code_precedes_seasonless_code_and_seasonless_code_precedes_model_name(self):
+        products = [{'id': 1, 'model_code': 'T03125W27', 'name': 'SENFRIDO-D', 'colors': []},
+                    {'id': 2, 'model_code': 'S09022W27', 'name': 'OTTAWA-D', 'colors': []}]
+        identity = worker.filename_identity('T03125_S09022W27_SENFRIDO-D.jpg', products)
+        self.assertEqual(2, identity['product_id'])
+        self.assertEqual('code', identity['model_source'])
+        identity = worker.filename_identity('T03125_OTTAWA-D.jpg', products)
+        self.assertEqual(1, identity['product_id'])
+        self.assertEqual('code_without_season', identity['model_source'])
+        products.append({'id': 3, 'model_code': 'T03125', 'colors': []})
+        identity = worker.filename_identity('T03125_E.jpg', products)
+        self.assertEqual(3, identity['product_id'])
+        self.assertEqual('code', identity['model_source'])
+
+    def test_colliding_seasonless_codes_stay_ambiguous_and_a_name_cannot_override_the_collision(self):
+        products = [{'id': 1, 'model_code': 'T03125W27', 'name': 'SENFRIDO-D', 'colors': []},
+                    {'id': 2, 'model_code': 'T03-125S27', 'name': 'OTHER', 'colors': []}]
+        identity = worker.filename_identity('T03125_SENFRIDO-D_E_BLACK.jpg', products)
+        self.assertFalse(identity['model_identified'])
+        self.assertIsNone(identity['product_id'])
+        self.assertTrue(identity['issues'])
+        identity = worker.filename_identity('T03125W27_E_BLACK.jpg', products)
+        self.assertEqual(1, identity['product_id'])
+        # The caller supplies only this catalogue's products, not a global lookup.
+        identity = worker.filename_identity('T03125_E_BLACK.jpg', products[:1])
+        self.assertEqual(1, identity['product_id'])
+
+    def test_seasonless_codes_do_not_match_longer_codes_or_explicit_other_seasons(self):
+        products = [{'id': 1, 'model_code': 'T03125W27', 'colors': []}]
+        for name in ['T031250_E_BLACK.jpg', 'XT03125_E_BLACK.jpg', 'T03125X_E_BLACK.jpg',
+                     'T03125W26_E_BLACK.jpg', 'T03125_W26_E_BLACK.jpg', 'T03125-S27_E_BLACK.jpg']:
+            with self.subTest(name=name):
+                self.assertFalse(worker.filename_identity(name, products)['model_identified'])
+        self.assertIsNone(worker.model_code_without_season('T0312527'))
+        self.assertIsNone(worker.model_code_without_season('T1W27'))
+        self.assertEqual('T03125', worker.model_code_without_season('T03-125S27'))
+
+    def test_seasonless_code_digits_cannot_be_mistaken_for_a_color_code(self):
+        products = [{'id': 1, 'model_code': 'T03125W27', 'colors': [
+            {'id': 3, 'code': '01', 'name': 'BLACK'}, {'id': 4, 'code': '125', 'name': 'NAVY'}]}]
+        identity = worker.filename_identity('IMG_T03_125_E_BLACK.jpg', products)
+        self.assertEqual(1, identity['product_id'])
+        self.assertEqual(3, identity['color_id'])
+        self.assertTrue(identity['color_identified'])
+
+    def test_seasonless_filename_overrides_a_conflicting_visual_model(self):
+        self.request.update(operation='photos')
+        self.request['products'][1]['colors'] = [{'id': 8, 'name': 'NAVY', 'code': '02'}]
+        self.request['images'][0]['name'] = '1_B03028_H_NAVY.jpg'
+        photo = worker.process(self.request)['photos'][0]
+        self.assertEqual((2, 8), (photo['best']['product_id'], photo['best']['color_id']))
+        self.assertEqual('filename', photo['method'])
+        self.assertEqual('code_without_season', photo['identity']['model_source'])
+        self.assertTrue(photo['identity']['model_identified'])
+        self.assertTrue(photo['identity']['color_identified'])
+        self.assertTrue(all(c['product_id'] == 2 and c['color_id'] == 8 for c in photo['candidates']))
+
     def test_filename_ambiguities_are_not_promoted_to_certain_identifications(self):
         products = [{'id': 1, 'model_code': 'B10024W27', 'colors': [
             {'id': 3, 'name': 'BLACK'}, {'id': 4, 'name': 'NAVY'}]},

@@ -119,6 +119,19 @@ class ErpOrderApiTest extends TestCase
         return app(ErpOrderApiService::class)->send($entries[0], 'Közös megjegyzés', $resend, $revision);
     }
 
+    private function alternativePriceList(string $type = 'wholesale'): PriceList
+    {
+        $currency = Currency::create(['code' => 'EUR', 'name' => 'Euro', 'active' => true]);
+        $list = PriceList::create(['code' => 'API_'.$type, 'name' => 'API price source', 'type' => $type,
+            'currency_id' => $currency->id, 'active' => true]);
+        foreach ([$this->sku->product_id => 12.34, $this->target->product_id => 5.67] as $productId => $price) {
+            PriceListItem::create(['price_list_id' => $list->id, 'season_id' => $this->order->season_id,
+                'product_id' => $productId, 'net_price' => $price]);
+        }
+
+        return $list;
+    }
+
     public function test_exact_payload_and_success_write_sordid_loaded_status_and_audit(): void
     {
         $before = $this->order->getAttributes();
@@ -418,6 +431,148 @@ class ErpOrderApiTest extends TestCase
             ->assertHasNoErrors()->assertSet('batch.results.0.status', 'rejected')->assertSee('Partner and address do not match');
         $this->assertSame($before, $this->order->fresh()->getAttributes());
         $this->assertStringContainsString('VRELO', ErpOrderApiAttempt::sole()->message);
+    }
+
+    public function test_order_sheet_selected_price_list_changes_only_outgoing_prices_and_currency(): void
+    {
+        $list = $this->alternativePriceList();
+        $before = $this->order->fresh()->getAttributes();
+        $items = DB::table('order_items')->get()->toJson();
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->assertSet('priceSource', 'order')->assertSeeHtml('data-erp-api-price-source')
+            ->assertSee('Rendelőlap szerinti árak')->assertSee('Ár nélkül')->assertSee('API_wholesale')
+            ->set('priceSource', 'list:'.$list->id)->call('start')->assertHasNoErrors();
+        Http::assertSent(fn ($request) => $request['Create']['Cart']['Curid'] === 'EUR'
+            && $request['Create']['Cart']['CountryId'] === 'HU'
+            && $request['Create']['Cart']['Items'][0]['OrignalSelPrc'] === 12.34
+            && $request['Create']['Cart']['Items'][0]['SelPrc'] === 12.34);
+        $this->assertSame(array_diff_key($before, array_flip(['sordid', 'status', 'updated_at'])),
+            array_diff_key($this->order->fresh()->getAttributes(), array_flip(['sordid', 'status', 'updated_at'])));
+        $this->assertSame($items, DB::table('order_items')->get()->toJson());
+        $this->assertStringContainsString('API_wholesale', ErpOrderApiAttempt::sole()->message);
+        $this->assertStringContainsString('EUR', ErpOrderApiAttempt::sole()->message);
+    }
+
+    public function test_without_prices_sends_two_json_nulls_and_original_currency_even_when_no_prices_exist(): void
+    {
+        PriceListItem::query()->delete();
+        $this->list->update(['active' => false]);
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('priceSource', 'none')->call('start')->assertHasNoErrors();
+        Http::assertSent(function ($request): bool {
+            $cart = json_decode($request->body(), true, 512, JSON_THROW_ON_ERROR)['Create']['Cart'];
+            $this->assertSame('HUF', $cart['Curid']);
+            $this->assertSame('HU', $cart['CountryId']);
+            $this->assertSame(4, $cart['Items'][0]['Quantity']);
+            $this->assertArrayHasKey('OrignalSelPrc', $cart['Items'][0]);
+            $this->assertArrayHasKey('SelPrc', $cart['Items'][0]);
+            $this->assertNull($cart['Items'][0]['OrignalSelPrc']);
+            $this->assertNull($cart['Items'][0]['SelPrc']);
+
+            return true;
+        });
+        $this->assertStringContainsString('Ár nélkül', ErpOrderApiAttempt::sole()->message);
+        $this->assertStringContainsString('HUF', ErpOrderApiAttempt::sole()->message);
+        $this->assertSame(777, (int) $this->order->items()->sole()->unit_price);
+    }
+
+    public function test_selected_price_source_applies_to_replacement_skus_and_full_assortment_prices(): void
+    {
+        $list = $this->alternativePriceList('distributor');
+        SkuReplacement::create(['season_id' => $this->order->season_id, 'old_sku_code' => $this->sku->sku_code, 'new_sku_code' => $this->target->sku_code]);
+        $pack = Sku::create(['product_id' => $this->sku->product_id, 'color_id' => $this->sku->color_id,
+            'sku_code' => 'T04038W2703.PACK', 'sku_name' => 'PACK', 'type' => 'assortment']);
+        ItemAssortment::create(['product_id' => $this->sku->product_id, 'color_id' => $this->sku->color_id,
+            'assortment_sku_id' => $pack->id, 'component_sku_id' => $this->sku->id, 'quantity' => 6]);
+        OrderItem::create(['order_id' => $this->order->id, 'sku_id' => $pack->id, 'quantity' => 2, 'unit_price' => 1, 'line_total' => 12]);
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('priceSource', 'list:'.$list->id)->call('start')->assertHasNoErrors();
+        Http::assertSent(function ($request) use ($pack): bool {
+            $items = collect($request['Create']['Cart']['Items']);
+            $this->assertCount(2, $items);
+            $this->assertSame(5.67, $items->firstWhere('ItemCode', $this->target->sku_code)['SelPrc']);
+            $this->assertSame(4, $items->firstWhere('ItemCode', $this->target->sku_code)['Quantity']);
+            $this->assertSame(74.04, $items->firstWhere('ItemCode', $pack->sku_code)['OrignalSelPrc']);
+            $this->assertSame(74.04, $items->firstWhere('ItemCode', $pack->sku_code)['SelPrc']);
+            $this->assertSame(2, $items->firstWhere('ItemCode', $pack->sku_code)['Quantity']);
+
+            return true;
+        });
+    }
+
+    #[DataProvider('invalidPriceSources')]
+    public function test_invalid_price_source_cannot_start_a_request(string $source): void
+    {
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('priceSource', $source)->call('start')->assertHasErrors('priceSource')->assertSet('batch.started', false);
+        Http::assertNothingSent();
+        $this->assertSame(0, ErpOrderApiAttempt::count());
+    }
+
+    public static function invalidPriceSources(): array
+    {
+        return [[''], ['list:0'], ['list:-1'], ['list:1e3'], ['list:9999999999'], ['none-extra'], ['1'], ['list:1 OR 1=1']];
+    }
+
+    #[DataProvider('unavailablePriceLists')]
+    public function test_unavailable_price_list_or_missing_selected_price_never_falls_back_to_the_order_list(string $reason): void
+    {
+        $list = $this->alternativePriceList(in_array($reason, ['retail', 'outlet'], true) ? $reason : 'wholesale');
+        match ($reason) {
+            'inactive' => $list->update(['active' => false]),
+            'currency' => $list->currency->update(['active' => false]),
+            'season' => $list->items()->update(['season_id' => Season::create(['code' => 'S28', 'name' => 'Other'])->id]),
+            'price' => $list->items()->where('product_id', $this->sku->product_id)->delete(),
+            'zero' => $list->items()->where('product_id', $this->sku->product_id)->update(['net_price' => 0]),
+            default => null,
+        };
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('priceSource', 'list:'.$list->id)->call('start')->assertHasErrors()->assertSet('batch.started', false);
+        Http::assertNothingSent();
+        $this->assertSame(0, ErpOrderApiAttempt::count());
+    }
+
+    public static function unavailablePriceLists(): array
+    {
+        return [['inactive'], ['currency'], ['season'], ['price'], ['zero'], ['retail'], ['outlet']];
+    }
+
+    #[DataProvider('priceSourceChanges')]
+    public function test_changed_selected_prices_or_currency_block_a_prepared_request(string $change): void
+    {
+        $list = $this->alternativePriceList();
+        $service = app(ErpOrderApiService::class);
+        $preview = $service->preview([$this->order->id]);
+        $entries = $service->prepare($preview['orders'], '', false, $preview['revision'], [], 'list:'.$list->id);
+        match ($change) {
+            'price' => $list->items()->where('product_id', $this->sku->product_id)->update(['net_price' => 20]),
+            'currency' => $list->update(['currency_id' => $this->order->currency_id]),
+            'inactive' => $list->update(['active' => false]),
+            'source' => $entries[0]['price_source'] = 'none',
+        };
+        try {
+            $service->send($entries[0], '', false, $preview['revision']);
+            $this->fail('A changed price source must not be sent.');
+        } catch (ValidationException) {
+            Http::assertNothingSent();
+            $this->assertSame(0, ErpOrderApiAttempt::count());
+        }
+    }
+
+    public static function priceSourceChanges(): array
+    {
+        return [['price'], ['currency'], ['inactive'], ['source']];
+    }
+
+    public function test_bulk_api_submission_ignores_injected_price_source_and_sheet_close_resets_it(): void
+    {
+        Livewire::test(OrderErpApiSubmission::class)->call('prepare', [$this->order->id])
+            ->assertDontSeeHtml('data-erp-api-price-source')->set('priceSource', 'none')->call('start')->assertHasNoErrors();
+        Http::assertSent(fn ($request) => $request['Create']['Cart']['Curid'] === 'HUF'
+            && $request['Create']['Cart']['Items'][0]['SelPrc'] === 10800.0);
+        $page = Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('priceSource', 'none')->call('close')->assertSet('priceSource', 'order');
+        $page->call('prepare', [$this->order->id])->assertSet('priceSource', 'order');
     }
 
     #[DataProvider('invalidOverrides')]

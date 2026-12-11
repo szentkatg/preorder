@@ -71,9 +71,10 @@ szintén pozitív egész azonosító kell. Rendeléstípusként aktív törzsbel
 választható; az adminisztratív felülírást nem korlátozza az eredeti cím típuslistája.
 A partner–cím összetartozását az ERP ellenőrzi, helyi törzsbe nem mentünk új címet.
 
-Csak a `Partnid`, `ShippingAddrid`, `Sorddocid` változhat. Az eredeti rendelés
-partner-, cím- és típusmezője, sorai változatlanok maradnak. A hivatkozás,
-pénznem, országkód, árlista és aktuális árak az eredeti rendelésből származnak.
+A céladatok közül csak a `Partnid`, `ShippingAddrid`, `Sorddocid` változhat.
+Az eredeti rendelés partner-, cím- és típusmezője, sorai változatlanok maradnak.
+A hivatkozás és országkód mindig az eredeti rendelésből származik; az API-ban
+küldött árakat és pénznemet az alábbi árforrás-választó szabályozza.
 Siker esetén a kapott `sordid` visszaíródik az eredeti rendeléshez, amelynek
 státusza Betöltve lesz. A céladatokat a megerősítéskor zárolt beküldési állapot rögzíti;
 utólagos kliensoldali átírás nem módosítja az induló csomagot.
@@ -83,6 +84,39 @@ a három célmező a napló üzenetében és a technikai alkalmazásnaplóban is
 Authorization nélkül. A választóoldali tömeges beküldés nem kap felülíró mezőket.
 Az ismételt küldés, jogosultság-visszaellenőrzés és bizonytalan kimenet kezelése
 változatlan; bezárás/újranyitás után ismét az eredeti rendelési értékek jelennek meg.
+
+#### Árforrás kiválasztása a rendelőlapi API-ablakban
+
+Kizárólag a rendelőlapról indított, egyedi beküldésnél választható:
+
+- **Rendelőlap szerinti árak** (alapértelmezett): a rendelés eredeti nagyker/
+  disztribútor árlistájának aktuális, publikált árai, a rendelés pénznemével.
+  Nem a rendelési sorok korábban elmentett `unit_price` értékei. A rendelőlap
+  is az aktuális árlistából olvas; egy későbbi árlistafrissítés ezért eltérhet
+  a sor utolsó mentésekor tárolt egységártól.
+- **Árlista**: az aktuális szezonban publikált árakat tartalmazó, aktív nagyker/
+  disztribútor listák választhatók aktív pénznemmel. A választó kódot, nevet és
+  pénznemet mutat. Mindkét API-ármező a választott lista árából készül, a
+  `Cart.Curid` annak pénzneme lesz; átváltás és más árlistára visszaesés nincs.
+- **Ár nélkül**: az `OrignalSelPrc` és `SelPrc` mező egyaránt JSON `null`
+  (nem üres szöveg és nem nulla), a `Cart.Curid` a rendelés eredeti pénzneme.
+  Ilyenkor nem szükséges meglévő vagy pozitív ár, de a cím, ország, pénznem,
+  SKU, mennyiség és gyűjtő érvényességi ellenőrzései továbbra is érvényesek.
+  A `null` ERP-oldali elfogadását az ERP API szabályozza; nem feltételezünk
+  automatikus árképzést.
+
+Cikkcserekor a végleges helyettesítő SKU modelljének ára érvényes a kiválasztott
+árlistából. A gyűjtő nem bomlik fel, az egységár a teljes gyűjtő ára. Hiányzó,
+nem egyértelmű vagy nem pozitív ár esetén még az első POST előtt megáll a küldés
+(az Ár nélkül mód kivételével). Más szezon árát nem használjuk.
+
+A választott módot az indításkor zárolt beküldési állapot rögzíti; a küldés előtt
+újraépített ár/pénznem lenyomatának a jóváhagyott adatcsomagéval egyeznie kell.
+Közben megváltozott ár, pénznem vagy inaktivált lista esetén új előkészítés kell.
+Az árforrás és a kiküldött pénznem a küldési naplóba is bekerül. A rendelés
+eredeti árlistája, pénzneme, mentett sorárai és tételei nem íródnak át.
+A rendelésválasztóról indított tömeges API-beküldés működése változatlan marad;
+ott nincs árforrás-választó. Az Excel ERP-export sem változik.
 
 ## JSON-párosítás
 
@@ -122,16 +156,19 @@ Minden rendelés külön objektum, a következő szerkezettel:
   Betűs utótagú partnerkódot nem alakítunk át találgatással.
 - `ShippingAddrid`: a rendelés címkódja, pozitív egész számként.
 - `ShippingId`: mindig `GH`; `PaymentId`: mindig `UT`.
-- `Curid`: a rendelés pénzneme; `CountryId`: a rendelési cím kétbetűs országkódja.
+- `Curid`: alapból a rendelés pénzneme, egyedi árlistaválasztásnál a választott
+  árlista pénzneme; `CountryId`: mindig a rendelési cím kétbetűs országkódja.
 - `CartId`: az összeállított tételek egytől induló sorszáma.
 - `ItemCode`, `Quantity`: az ERP Excel-exporttal közös cikkcsere-, törlés-,
   összevonási és rendezési szabályok szerinti SKU és mennyiség.
 - `OrignalSelPrc` (az API által megadott írásmóddal) és `SelPrc`: mindkettő
-  a rendelés aktuális nagyker/disztribútori árlistájának ára, nem a rendelési
-  sorban korábban mentett ár. Cikkcserekor az új cikk aktuális ára érvényes.
+  a választott nagyker/disztribútori árforrás aktuális ára (alapból a rendelés
+  árlistája), nem a rendelési sorban korábban mentett ár. Ár nélkül mindkettő
+  JSON `null`. Cikkcserekor az új cikk ára érvényes a kiválasztott árlistából.
 - A gyűjtő egyben, gyűjtő SKU-ként kerül át. Mennyisége a gyűjtők száma;
   egységára a modell aktuális ára × a gyűjtőben lévő darabok száma.
-  Hiányzó/nem egyértelmű/nem pozitív ár vagy hiányzó gyűjtőtartalom hibát jelez.
+  Áras küldésnél a hiányzó/nem egyértelmű/nem pozitív ár hibát jelez;
+  a hiányzó vagy hibás gyűjtőtartalom Ár nélkül módban is hiba.
 
 ## Válasz, ismétlés és napló
 

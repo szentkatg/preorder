@@ -34,14 +34,14 @@ class ErpOrderApiPayload
         ])->validate()['overrides'];
     }
 
-    public function build(int $orderId, string $note, array $overrides = []): array
+    public function build(int $orderId, string $note, array $overrides = [], string $priceSource = 'order'): array
     {
         app(ErpOrderApiAuthorization::class)->authorize();
         $overrides = $this->normalizeOverrides($overrides);
         Validator::make(['erpApiNote' => $note], ['erpApiNote' => ['string', 'max:250']])->validate();
         $export = app(ErpOrderExportService::class);
         $order = $export->selectedOrders([$orderId])->sole();
-        $order->loadMissing(['priceList.currency', 'currency']);
+        $pricing = app(ErpOrderApiPricing::class)->resolve($order, $priceSource);
         $date = now('Europe/Budapest')->format('Y-m-d');
         // Reuse the XLSX export's exact substitution, deletion, assortment and sorting rules.
         // Its mandatory delivery date is only an internal XLSX argument, not an API field.
@@ -50,12 +50,8 @@ class ErpOrderApiPayload
         if ($rows === [] || count($rows) > 50000) {
             $this->fail($order, __('partner.erp_api_empty_or_large'));
         }
-        if (! $order->priceList?->active || ! in_array($order->priceList->type, ['wholesale', 'distributor'], true)
-            || ! $order->currency?->active || $order->priceList->currency_id != $order->currency_id) {
-            $this->fail($order, __('partner.erp_api_price_list_invalid'));
-        }
         $country = strtoupper(trim((string) $order->partnerAddress->country));
-        $currency = strtoupper(trim((string) $order->currency->code));
+        $currency = $pricing['currency'];
         if (! preg_match('/^[A-Z]{2}$/D', $country) || ! preg_match('/^[A-Z]{3}$/D', $currency)) {
             $this->fail($order, __('partner.erp_api_country_currency_invalid'));
         }
@@ -63,13 +59,13 @@ class ErpOrderApiPayload
         $partnerId = $this->integer(ltrim(str_starts_with($partnerCode, 'P') ? substr($partnerCode, 1) : $partnerCode, '0'), $order);
         $addressId = $this->integer(ltrim($overrides['address_code'] ?? trim((string) $order->partnerAddress->addrid), '0'), $order);
         $skus = Sku::whereIn('sku_code', array_column($rows, 12))->with('assortmentComponents')->get()->keyBy('sku_code');
-        $prices = PriceListItem::where('season_id', $order->season_id)->where('price_list_id', $order->price_list_id)
+        $prices = $pricing['without_prices'] ? collect() : PriceListItem::where('season_id', $order->season_id)->where('price_list_id', $pricing['list']->id)
             ->whereIn('product_id', $skus->pluck('product_id')->unique())->get()->groupBy('product_id');
         $items = [];
         foreach ($rows as $index => $row) {
             $sku = $skus->get($row[12]);
             $offers = $sku ? $prices->get($sku->product_id) : null;
-            if (! $sku || $offers?->count() !== 1 || ! is_numeric($offers->first()->net_price) || (float) $offers->first()->net_price <= 0) {
+            if (! $sku || (! $pricing['without_prices'] && ($offers?->count() !== 1 || ! is_numeric($offers->first()->net_price) || (float) $offers->first()->net_price <= 0))) {
                 $this->fail($order, __('partner.erp_api_price_missing', ['code' => $row[12]]));
             }
             $factor = 1;
@@ -85,12 +81,12 @@ class ErpOrderApiPayload
                     $this->fail($order, __('partner.erp_api_pack_invalid', ['code' => $sku->sku_code]));
                 }
             }
-            $price = BigDecimal::of((string) $offers->first()->net_price)->multipliedBy($factor);
-            if ($price->isGreaterThan('99999999999.9999')) {
+            $price = $pricing['without_prices'] ? null : BigDecimal::of((string) $offers->first()->net_price)->multipliedBy($factor);
+            if ($price?->isGreaterThan('99999999999.9999')) {
                 $this->fail($order, __('partner.erp_api_price_missing', ['code' => $row[12]]));
             }
             $items[] = ['CartId' => $index + 1, 'ItemCode' => (string) $row[12], 'Quantity' => $this->integer((string) $row[18], $order),
-                'OrignalSelPrc' => $price->toFloat(), 'SelPrc' => $price->toFloat()];
+                'OrignalSelPrc' => $price?->toFloat(), 'SelPrc' => $price?->toFloat()];
         }
 
         return ['Create' => ['Sorddocid' => $overrides['order_type'] ?? $order->orderType->code, 'OrderNumber' => $order->reference_number,

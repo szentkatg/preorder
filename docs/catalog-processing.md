@@ -54,7 +54,14 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
   a kötőjelek és szóközök nélküli modellkódot vagy modellnevet tartalmazó rész
   is találat lehet, például `IMG_prefixEMIRO-W27front_BLACK_01.jpg`.
   Egyértelmű modellkód esetén az elsőbbséget élvez a névvel szemben; ennek
-  hiányában az egyértelmű modellnév használható. Több azonos nevű modellnél
+  hiányában a szezon nélküli kód is elfogadható: például a `T03125_E_KHAKI.jpg`
+  a `T03125W27` modellre illeszkedik. Csak a kód végén lévő `W`/`S` + két számjegy
+  szezonutótagot hagyjuk el, és csak akkor biztos a találat, ha az adott katalógus
+  szezon/márka/rendelőlaptípus szerint szűrt termékei között egyetlen modellre
+  illeszkedik. A teljes kód az elsődleges; az azonos rövid kódú modellek ütközése
+  nem dönthető el automatikusan, modellnév alapján sem. Kifejezetten más szezont
+  tartalmazó vagy egy hosszabb kód részét képező rövidítést nem fogadunk el.
+  A név csak kódtalálat hiányában használható. Több azonos nevű modellnél
   nem választ önkényesen. Az új felismeréshez az 1. művelettel új fotóelőnézet
   indítható ugyanabból a feltöltésből; régi javaslatot nem írunk felül automatikusan.
 - A kereső az új célfájl nevére és a szín kódjára/nevére is keres. Enter,

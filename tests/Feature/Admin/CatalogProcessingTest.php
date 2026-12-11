@@ -32,6 +32,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -1277,7 +1278,8 @@ class CatalogProcessingTest extends TestCase
             ->assertSee('Javaslat javítása')->assertDontSee('Kijelölt változások alkalmazása')->assertDontSee('Futás visszavonása');
     }
 
-    public function test_a_digital_pdf_runs_through_the_actual_python_subprocess_when_configured(): void
+    #[DataProvider('workerPhotoFileNames')]
+    public function test_a_digital_pdf_runs_through_the_actual_python_subprocess_when_configured(string $filename, string $modelSource): void
     {
         $python = getenv('CATALOG_TEST_PYTHON');
         if (! $python) {
@@ -1301,7 +1303,7 @@ class CatalogProcessingTest extends TestCase
         }
         $pdf .= "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n".$xref."\n%%EOF\n";
         $batch = $this->processor->createBatch($this->admin, $this->catalog, UploadedFile::fake()->createWithContent('digital.pdf', $pdf),
-            [UploadedFile::fake()->image('B10024W27_BLACK.png', 80, 80)], null);
+            [UploadedFile::fake()->image($filename, 80, 80)], null);
         foreach (['validation', 'metadata', 'pages'] as $operation) {
             $run = $this->processor->start($this->admin, $batch, $operation, 150);
             $this->processor->execute($run);
@@ -1328,6 +1330,9 @@ class CatalogProcessingTest extends TestCase
         $photo = $photoRun->items()->firstOrFail();
         $this->assertSame('B10024W27_BLACK.jpg', $photo->proposal['filename']);
         $this->assertSame('filename', $photo->evidence['method']);
+        $this->assertSame($modelSource, $photo->evidence['identity']['model_source']);
+        $this->assertTrue($photo->evidence['identity']['model_identified']);
+        $this->assertTrue($photo->evidence['identity']['color_identified']);
         $this->get(route('admin.catalog-processing.image', $photo))->assertOk()->assertHeader('Content-Type', 'image/jpeg');
         $this->apply($photoRun->fresh(), [$photo->id]);
         $this->assertSame('applied', $photoRun->fresh()->status);
@@ -1338,6 +1343,12 @@ class CatalogProcessingTest extends TestCase
         $this->apply($urls->fresh(), $urls->items()->pluck('id')->all());
         $this->assertSame('applied', $urls->fresh()->status);
         $this->assertDatabaseCount('color_images', 1);
+    }
+
+    public static function workerPhotoFileNames(): array
+    {
+        return ['full code' => ['B10024W27_BLACK.png', 'code'],
+            'seasonless code' => ['1_B10024_E_BLACK.png', 'code_without_season']];
     }
 
     public function test_upload_automatically_queues_duplicate_validation_without_writing_products(): void
