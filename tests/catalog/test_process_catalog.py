@@ -43,6 +43,72 @@ class CatalogWorkerTest(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_pdf_color_caption_must_be_below_the_image_not_closer_above_it(self):
+        image = [100, 200, 200, 400]
+        labels = [{'color_id': 4, 'box': [130, 410, 170, 418]},
+                  {'color_id': 3, 'box': [130, 182, 170, 190]}]
+        result = worker.color_below_image(image, labels)
+        self.assertEqual(3, result['color_id'])
+        self.assertEqual('identified', result['status'])
+        self.assertEqual(10, result['vertical_gap'])
+
+    def test_pdf_color_caption_rejects_side_inside_and_distant_text(self):
+        image = [100, 200, 200, 400]
+        for box in [[220, 184, 260, 192], [130, 220, 170, 228], [130, 140, 170, 148]]:
+            with self.subTest(box=box):
+                result = worker.color_below_image(image, [{'color_id': 3, 'box': box}])
+                self.assertIsNone(result['color_id'])
+                self.assertEqual('missing', result['status'])
+
+    def test_pdf_color_caption_uses_the_first_line_and_leaves_conflicting_colors_ambiguous(self):
+        image = [100, 200, 200, 400]
+        labels = [{'color_id': 3, 'box': [120, 182, 145, 190]},
+                  {'color_id': 4, 'box': [155, 181, 185, 189]}]
+        result = worker.color_below_image(image, labels)
+        self.assertIsNone(result['color_id'])
+        self.assertEqual('ambiguous', result['status'])
+        self.assertEqual([3, 4], result['candidate_color_ids'])
+        labels[1]['box'] = [155, 163, 185, 171]
+        self.assertEqual(3, worker.color_below_image(image, labels)['color_id'])
+        labels[1] = dict(labels[0], box=[155, 181, 185, 189])
+        self.assertEqual(3, worker.color_below_image(image, labels)['color_id'])
+
+    def test_nantessa_uncaptioned_model_photo_and_small_icons_are_not_given_offwhite_from_above(self):
+        labels = [{'color_id': 5091, 'box': [394.886, 626.231, 432.972, 631.919]},
+                  {'color_id': 5092, 'box': [402.086, 515.159, 426.333, 520.735]}]
+        for image in [[41.487, 425.197, 298.669, 759.685], [401.978, 603.519, 425.232, 612.143],
+                      [402.223, 715.222, 425.477, 723.847]]:
+            with self.subTest(image=image):
+                self.assertIsNone(worker.color_below_image(image, labels)['color_id'])
+        # A crop of the black garment row has the BLACK caption underneath it.
+        self.assertEqual(5092, worker.color_below_image([385, 530, 455, 625], labels)['color_id'])
+
+    def test_pdf_photo_uses_the_caption_below_it_not_an_above_label_or_colors_paragraph(self):
+        pdf = canvas.Canvas(str(self.root / 'captions.pdf'), pagesize=(595, 842))
+        pdf.drawString(50, 790, 'B10024W27 EMIRO')
+        pdf.drawImage(str(self.root / 'DSC01.jpg'), 50, 520, width=180, height=180)
+        pdf.drawString(80, 704, 'OFFWHITE')
+        pdf.drawString(80, 510, 'COLORS: OFFWHITE, BLACK')
+        pdf.drawString(100, 490, 'BLACK')
+        pdf.save()
+        self.request.update(operation='photos', pdf=str(self.root / 'captions.pdf'))
+        self.request['products'][0]['colors'].append({'id': 4, 'name': 'OFFWHITE'})
+        photo = worker.process(self.request)['photos'][0]
+        self.assertEqual(3, photo['best']['color_id'])
+        self.assertEqual('caption_below', photo['best']['color_evidence']['source'])
+        self.assertTrue(all(c['color_id'] == 3 for c in photo['candidates']))
+
+    def test_pdf_photo_without_a_caption_below_it_has_no_guessed_color(self):
+        pdf = canvas.Canvas(str(self.root / 'no-caption.pdf'), pagesize=(595, 842))
+        pdf.drawString(50, 790, 'B10024W27 EMIRO')
+        pdf.drawString(80, 710, 'BLACK')
+        pdf.drawImage(str(self.root / 'DSC01.jpg'), 50, 520, width=180, height=180)
+        pdf.save()
+        self.request.update(operation='photos', pdf=str(self.root / 'no-caption.pdf'))
+        photo = worker.process(self.request)['photos'][0]
+        self.assertIsNone(photo['best']['color_id'])
+        self.assertEqual('missing', photo['best']['color_evidence']['status'])
+
     def test_filename_facts_are_independent_and_accept_embedded_hyphenated_codes(self):
         products = [{'id': 1, 'model_code': 'B10-024W27', 'colors': [
             {'id': 3, 'code': '01', 'name': 'BLACK'}, {'id': 4, 'code': '02', 'name': 'NAVY'}]}]

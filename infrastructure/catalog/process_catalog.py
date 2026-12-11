@@ -41,6 +41,36 @@ def distance(first, second):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def color_below_image(image_box, labels):
+    """PDF coordinates grow upwards: captions must sit just below the image."""
+    left, bottom, right, top = image_box
+    margin = max(6, min(12, (right - left) * .08))
+    candidates = []
+    for label in labels:
+        box = label['box']
+        gap = bottom - box[3]
+        if not -1 <= gap <= 36 or not left - margin <= center(box)[0] <= right + margin:
+            continue
+        candidates.append(dict(label, gap=max(0, gap)))
+    if not candidates:
+        return {'source': 'caption_below', 'status': 'missing', 'color_id': None}
+    closest_gap = min(c['gap'] for c in candidates)
+    closest_line = [c for c in candidates if c['gap'] <= closest_gap + 2]
+    color_ids = {c['color_id'] for c in closest_line}
+    if len(color_ids) != 1:
+        return {'source': 'caption_below', 'status': 'ambiguous', 'color_id': None,
+                'candidate_color_ids': sorted(color_ids)}
+    chosen = min(closest_line, key=lambda c: (c['gap'], abs(center(c['box'])[0] - center(image_box)[0])))
+    return {'source': 'caption_below', 'status': 'identified', 'color_id': chosen['color_id'],
+            'box': chosen['box'], 'vertical_gap': round(chosen['gap'], 3)}
+
+
+def standalone_color_label(textpage, box, name):
+    # Do not mistake "COLORS: offwhite, black" or another paragraph for a caption.
+    nearby = textpage.get_text_bounded(box[0] - 8, box[1] - 1, box[2] + 8, box[3] + 1)
+    return normalized(nearby.strip()) == normalized(name)
+
+
 def model_code_without_season(value):
     code = normalized(value)
     base = re.sub(r'[WS][0-9]{2}$', '', code)
@@ -511,7 +541,8 @@ def process_document(request, doc):
                         if not normalized(color['name']):
                             continue
                         for box in locate(textpage, pattern(color["name"]), text):
-                            color_labels.append({"product_id": product["id"], "color_id": color["id"], "box": box})
+                            if standalone_color_label(textpage, box, color['name']):
+                                color_labels.append({"product_id": product["id"], "color_id": color["id"], "box": box})
                 for ordinal, obj in enumerate(page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=8)):
                     if len(catalog_images) >= 5000:
                         raise ValueError("Túl sok beágyazott kép a PDF-ben.")
@@ -522,8 +553,7 @@ def process_document(request, doc):
                     if not closest_models:
                         continue
                     model = closest_models[0]
-                    labels = sorted([c for c in color_labels if c["product_id"] == model["product_id"]],
-                                    key=lambda c: distance(box, c["box"]))
+                    color_match = color_below_image(box, [c for c in color_labels if c['product_id'] == model['product_id']])
                     try:
                         width, height = obj.get_px_size()
                         if width * height > request["max_pixels"]:
@@ -540,7 +570,7 @@ def process_document(request, doc):
                         image.thumbnail((800, 800))
                         image.save(destination / file, "JPEG", quality=90)
                         catalog_images.append({"product_id": model["product_id"],
-                                               "color_id": labels[0]["color_id"] if labels else None,
+                                               "color_id": color_match['color_id'], 'color_evidence': color_match,
                                                "page": number, "file": file, "signature": signature(image)})
                     except Exception:
                         warnings_out.append(f"Nem kinyerhető kép: {number}. oldal / {ordinal + 1}.")

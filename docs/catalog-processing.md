@@ -99,6 +99,15 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 - Ismeretlen fájlnévnél a katalógusban szereplő képek megjelenése, a közeli
   modellkódok és színnevek alapján ajánl párosítást. A 0–100 érték heurisztikus
   hasonlóság, **nem valószínűség vagy bizonyított egyezés**.
+- A PDF-ből kinyert kép színét csak közvetlenül **a kép alatti**, vízszintesen
+  hozzá igazodó, önálló színfeliratból választjuk. Felső, oldalsó vagy a képen
+  belüli szöveg nem ad színt, a `COLORS: …` termékleírás sem. Legfeljebb 36
+  PDF-pontnyi függőleges távolságot vizsgálunk, a legközelebbi feliratsorban.
+  Több eltérő szín esetén bizonytalan marad a PDF-kép színe, nem választunk
+  önkényesen. A képfájlnévből biztosan felismert modell/szín továbbra is elsődleges.
+  A felirat helyét és a döntést a képi jelölt bizonyítékai is tárolják.
+  Ez a beágyazott raszterképekre vonatkozik; a PDF vektoros termékrajzai nem
+  válnak ettől önálló képi jelöltté. Új fotóelőnézet szükséges, régi futás nem változik.
 - Gyenge (85 alatti), „Nincs biztos találat” státuszú képi találat is kijelölhető
   és tömegesen elfogadható, ha van modell- és színjavaslata. A megerősítő ablak
   megmutatja a bizonytalan fotók számát, és figyelmeztet az ellenőrzésre.
