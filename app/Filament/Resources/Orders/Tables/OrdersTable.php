@@ -72,7 +72,7 @@ class OrdersTable
                     ->numeric(2),
 
                 TextColumn::make('status')
-                    ->label('Státusz'),
+                    ->label('Státusz')->formatStateUsing(fn ($record) => $record->statusLabel()),
 
                 TextColumn::make('submitted_at')
                     ->label('Beküldve')
@@ -103,6 +103,7 @@ class OrdersTable
                         'editing' => 'Kitöltés alatt',
                         'draft' => 'Piszkozat',
                         'submitted' => 'Beküldve',
+                        'loaded' => 'Betöltve',
                     ]),
             ])
             ->recordActions([

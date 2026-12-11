@@ -29,7 +29,7 @@ class OrderStatusAuditRecorder
             'ip_address' => filter_var($ip, FILTER_VALIDATE_IP) ? $ip : null,
             'event' => $event, 'source' => $source, 'from_status' => $fromStatus, 'to_status' => $order->status,
             'occurred_at' => now()->utc(), 'email_requested' => $sendEmail,
-            'email_status' => $event === 'reopened' ? 'not_applicable' : ($sendEmail ? 'pending' : 'not_requested'),
+            'email_status' => in_array($event, ['reopened', 'erp_loaded'], true) ? 'not_applicable' : ($sendEmail ? 'pending' : 'not_requested'),
         ]);
     }
 

@@ -208,6 +208,15 @@ class OrderSummaryFiltersTest extends TestCase
         $this->assertCount(6, $this->ids($page));
     }
 
+    public function test_loaded_status_has_its_own_label_and_can_be_filtered_in_the_order_list(): void
+    {
+        $this->orders['a-submitted']->update(['status' => 'loaded']);
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary')->assertSee('Betöltve')
+            ->set('summaryStatus', 'loaded');
+        $this->assertSame($this->expectedIds(['a-submitted']), $this->ids($page));
+        $this->assertSame('Betöltve', $page->instance()->filteredSalesRepOrderSummaries->first()['status_label']);
+    }
+
     public function test_filters_combine_with_existing_filters_and_do_not_recalculate_order_items(): void
     {
         $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');

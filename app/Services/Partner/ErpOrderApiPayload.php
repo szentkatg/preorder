@@ -7,13 +7,37 @@ use App\Models\PriceListItem;
 use App\Models\Sku;
 use Brick\Math\BigDecimal;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class ErpOrderApiPayload
 {
-    public function build(int $orderId, string $note): array
+    public function normalizeOverrides(array $overrides): array
+    {
+        foreach (['partner_code', 'address_code', 'order_type'] as $key) {
+            if (isset($overrides[$key]) && is_string($overrides[$key])) {
+                $overrides[$key] = strtoupper(trim($overrides[$key]));
+            }
+        }
+        $idRule = static function ($attribute, $value, $fail): void {
+            $digits = ltrim(ltrim((string) $value, 'P'), '0');
+            if ($digits === '' || strlen($digits) > 10 || (int) $digits > 2147483647) {
+                $fail(__('partner.erp_api_numeric_id_invalid'));
+            }
+        };
+
+        return Validator::make(['overrides' => $overrides], [
+            'overrides' => ['array:partner_code,address_code,order_type'],
+            'overrides.partner_code' => ['bail', 'sometimes', 'required', 'string', 'regex:/^P?[0-9]{1,10}$/D', $idRule],
+            'overrides.address_code' => ['bail', 'sometimes', 'required', 'string', 'regex:/^[0-9]{1,10}$/D', $idRule],
+            'overrides.order_type' => ['bail', 'sometimes', 'required', 'string', 'max:32', 'regex:/^[A-Z0-9_-]+$/D', Rule::exists('order_types', 'code')->where('active', true)],
+        ])->validate()['overrides'];
+    }
+
+    public function build(int $orderId, string $note, array $overrides = []): array
     {
         app(ErpOrderApiAuthorization::class)->authorize();
+        $overrides = $this->normalizeOverrides($overrides);
         Validator::make(['erpApiNote' => $note], ['erpApiNote' => ['string', 'max:250']])->validate();
         $export = app(ErpOrderExportService::class);
         $order = $export->selectedOrders([$orderId])->sole();
@@ -35,9 +59,9 @@ class ErpOrderApiPayload
         if (! preg_match('/^[A-Z]{2}$/D', $country) || ! preg_match('/^[A-Z]{3}$/D', $currency)) {
             $this->fail($order, __('partner.erp_api_country_currency_invalid'));
         }
-        $partnerCode = strtoupper(trim((string) $order->partner->erp_partner_code));
+        $partnerCode = $overrides['partner_code'] ?? strtoupper(trim((string) $order->partner->erp_partner_code));
         $partnerId = $this->integer(ltrim(str_starts_with($partnerCode, 'P') ? substr($partnerCode, 1) : $partnerCode, '0'), $order);
-        $addressId = $this->integer(ltrim(trim((string) $order->partnerAddress->addrid), '0'), $order);
+        $addressId = $this->integer(ltrim($overrides['address_code'] ?? trim((string) $order->partnerAddress->addrid), '0'), $order);
         $skus = Sku::whereIn('sku_code', array_column($rows, 12))->with('assortmentComponents')->get()->keyBy('sku_code');
         $prices = PriceListItem::where('season_id', $order->season_id)->where('price_list_id', $order->price_list_id)
             ->whereIn('product_id', $skus->pluck('product_id')->unique())->get()->groupBy('product_id');
@@ -69,7 +93,7 @@ class ErpOrderApiPayload
                 'OrignalSelPrc' => $price->toFloat(), 'SelPrc' => $price->toFloat()];
         }
 
-        return ['Create' => ['Sorddocid' => $order->orderType->code, 'OrderNumber' => $order->reference_number,
+        return ['Create' => ['Sorddocid' => $overrides['order_type'] ?? $order->orderType->code, 'OrderNumber' => $order->reference_number,
             'OrderDate' => $date, 'Note' => $note, 'Partnid' => $partnerId, 'ShippingAddrid' => $addressId,
             'ShippingId' => 'GH', 'PaymentId' => 'UT', 'Cart' => ['Curid' => $currency, 'CountryId' => $country, 'Items' => $items]]];
     }

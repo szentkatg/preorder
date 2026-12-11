@@ -3,9 +3,21 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Validation\ValidationException;
 
 class Order extends Model
 {
+    public const STATUS_LOADED = 'loaded';
+
+    protected static function booted(): void
+    {
+        static::updating(function (Order $order): void {
+            if ($order->getOriginal('status') === self::STATUS_LOADED && $order->isDirty('status') && $order->status !== self::STATUS_LOADED) {
+                throw ValidationException::withMessages(['status' => __('partner.loaded_order_locked')]);
+            }
+        });
+    }
+
     protected $fillable = [
         'season_id',
         'partner_id',
@@ -102,6 +114,22 @@ class Order extends Model
 
     public function isSubmitted(): bool
     {
-        return $this->status === 'submitted';
+        // Loaded orders have passed submission and must retain the same edit/import lock.
+        return in_array($this->status, ['submitted', self::STATUS_LOADED], true);
+    }
+
+    public function isLoaded(): bool
+    {
+        return $this->status === self::STATUS_LOADED;
+    }
+
+    public function statusLabel(): string
+    {
+        return match ($this->status) {
+            self::STATUS_LOADED => __('partner.status_loaded'),
+            'submitted' => __('partner.status_submitted'),
+            'draft' => __('partner.status_draft'),
+            default => __('partner.status_in_progress'),
+        };
     }
 }

@@ -181,8 +181,11 @@ class OrderForm
                         'editing' => 'Kitöltés alatt',
                         'draft' => 'Piszkozat',
                         'submitted' => 'Beküldve',
+                        'loaded' => 'Betöltve',
                     ])
                     ->default('editing')
+                    ->disabled(fn ($record) => $record?->isLoaded())
+                    ->disableOptionWhen(fn ($value) => $value === Order::STATUS_LOADED)
                     ->required(),
 
                 Textarea::make('notes')

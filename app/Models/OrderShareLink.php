@@ -55,7 +55,7 @@ class OrderShareLink extends Model
         if ($this->expires_at !== null && ! $this->expires_at->isFuture()) {
             return false;
         }
-        $order = $this->order()->where('status', '!=', 'submitted')
+        $order = $this->order()->whereNotIn('status', ['submitted', Order::STATUS_LOADED])
             ->whereHas('season', fn ($query) => $query->visibleToPartners())->first();
 
         return $order !== null && app(OrderSharePriceLists::class)->allows(

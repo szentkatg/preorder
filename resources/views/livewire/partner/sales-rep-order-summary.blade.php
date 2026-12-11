@@ -59,7 +59,7 @@
                             </button>
                         @endif
 
-                        @if ($this->canExportErp)
+                        @if ($this->canViewOrderCoverage)
                             <a
                                 href="{{ route('partner.order-coverage', ['locale' => app()->getLocale()]) }}"
                                 class="rounded bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600"

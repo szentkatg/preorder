@@ -4,11 +4,35 @@
         <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" data-erp-api-modal
             @if ($batch['running']) wire:poll.1s.keep-alive="process" @endif>
             <section role="dialog" aria-modal="true" aria-labelledby="erp-api-heading" class="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-lg bg-white p-6 shadow-xl">
-                <h2 id="erp-api-heading" class="text-lg font-semibold">{{ __('partner.erp_api_send_selected') }}</h2>
+                <h2 id="erp-api-heading" class="text-lg font-semibold">{{ __($sheetOrderId !== null ? 'partner.erp_api_send_order' : 'partner.erp_api_send_selected') }}</h2>
                 @if (! $batch['started'])
                     <p class="mt-3">{{ __('partner.erp_api_confirm', ['count' => count($batch['orders'])]) }}</p>
                     <p class="mt-2 text-sm text-gray-600">{{ __('partner.erp_api_price_hint') }}</p>
                     <form wire:submit="start" class="mt-4 space-y-4">
+                        @if($sheetOrderId !== null)
+                            <fieldset class="rounded border border-indigo-200 bg-indigo-50 p-3" data-erp-api-overrides>
+                                <legend class="font-semibold">{{ __('partner.erp_api_override_heading') }}</legend>
+                                <p class="mb-3 text-sm">{{ __('partner.erp_api_override_hint') }}</p>
+                                <div class="grid gap-3 sm:grid-cols-3">
+                                    <label>{{ __('partner.erp_api_partner_code') }}
+                                        <input type="text" wire:model="overrides.partner_code" maxlength="11" required class="mt-1 w-full rounded border">
+                                        @error('overrides.partner_code')<span role="alert" class="block text-sm text-red-700">{{ $message }}</span>@enderror
+                                    </label>
+                                    <label>{{ __('partner.address_code') }}
+                                        <input type="text" wire:model="overrides.address_code" inputmode="numeric" maxlength="10" required class="mt-1 w-full rounded border">
+                                        @error('overrides.address_code')<span role="alert" class="block text-sm text-red-700">{{ $message }}</span>@enderror
+                                    </label>
+                                    <label>{{ __('partner.order_type') }}
+                                        <select wire:model="overrides.order_type" required class="mt-1 w-full rounded border">
+                                            <option value="">{{ __('partner.erp_api_select_order_type') }}</option>
+                                            @foreach($orderTypes as $type)<option value="{{ $type->code }}">{{ $type->code }} – {{ $type->translate('name') }}</option>@endforeach
+                                        </select>
+                                        @error('overrides.order_type')<span role="alert" class="block text-sm text-red-700">{{ $message }}</span>@enderror
+                                    </label>
+                                </div>
+                                @error('overrides')<p role="alert" class="text-red-700">{{ $message }}</p>@enderror
+                            </fieldset>
+                        @endif
                         <label class="block" for="erp-api-note">{{ __('partner.erp_export_note') }}
                             <textarea id="erp-api-note" wire:model="note" maxlength="250" rows="3" class="mt-1 w-full rounded border"></textarea>
                         </label>

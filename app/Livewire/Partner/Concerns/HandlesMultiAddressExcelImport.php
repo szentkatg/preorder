@@ -561,6 +561,6 @@ trait HandlesMultiAddressExcelImport
 
     protected function isSubmittedOrder(Order $order): bool
     {
-        return method_exists($order, 'isSubmitted') && $order->isSubmitted();
+        return $order->refresh()->isSubmitted();
     }
 }

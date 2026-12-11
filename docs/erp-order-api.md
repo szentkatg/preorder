@@ -45,11 +45,44 @@ rendelés esetén még egyetlen POST sem indul el.
 Indítás után rendelésenként egy POST készül, egymás után. A felületet nyitva kell
 hagyni a befejezésig. Bezárás/frissítés esetén a már elindított kérés még
 befejeződhet, a hátralévő rendelések viszont nem kerülnek automatikusan sorra.
-A partnerportál piszkozat/beküldött státuszát nem változtatjuk és e-mailt nem
-küldünk; siker esetén csak a kapott ERP-azonosítót mentjük az `orders.sordid` mezőbe.
+Igazolt siker esetén a kapott ERP-azonosítót az `orders.sordid` mezőbe mentjük,
+és a rendelés státusza **Betöltve** (`loaded`) lesz. E-mailt nem küldünk.
+A betöltött rendelés zárolt: nem szerkeszthető, nem importálható és nem nyitható
+vissza piszkozatba. A státuszváltás külön rendelési eseménynaplót kap, a küldési
+naplóval és a `sordid` mentésével azonos tranzakcióban. Hibánál vagy bizonytalan
+kimenetelnél a korábbi státusz és ERP-azonosító változatlan. Az explicit újraküldés
+továbbra is elérhető külön megerősítéssel, de nem nyitja vissza a rendelést.
+Korábbi API-küldések státuszát nem módosítjuk visszamenőleg.
 
 A küldés előtt visszaellenőrizzük a jóváhagyott adatcsomag lenyomatát. Ha közben
 ár, rendelés, cikkcsere, dátum vagy API-beállítás változott, új előkészítés szükséges.
+
+### Egyedi beküldés a rendelőlapról, ideiglenes céladatokkal
+
+A rendelőlap fejlécében is megjelenik a **Rendelés beküldése az ERP API-ra** gomb,
+ugyanazzal az aktív területi képviselő + adminfelhasználói e-mail-egyezés
+ellenőrzéssel. Megosztott rendelőlapon nem érhető el. A felugró ablak kizárólag
+a megnyitott rendeléshez kötött, más rendelésazonosítóval nem használható.
+
+A partnerkód, címkód és rendeléstípus az eredeti értékekkel indul, de erre az
+egy beküldésre módosítható. A partnerkód `P` betűvel vagy nélküle is megadható;
+az ERP pozitív, 32 bites egész azonosítót kap, vezető nullák nélkül. Címkódnak
+szintén pozitív egész azonosító kell. Rendeléstípusként aktív törzsbeli kód
+választható; az adminisztratív felülírást nem korlátozza az eredeti cím típuslistája.
+A partner–cím összetartozását az ERP ellenőrzi, helyi törzsbe nem mentünk új címet.
+
+Csak a `Partnid`, `ShippingAddrid`, `Sorddocid` változhat. Az eredeti rendelés
+partner-, cím- és típusmezője, sorai változatlanok maradnak. A hivatkozás,
+pénznem, országkód, árlista és aktuális árak az eredeti rendelésből származnak.
+Siker esetén a kapott `sordid` visszaíródik az eredeti rendeléshez, amelynek
+státusza Betöltve lesz. A céladatokat a megerősítéskor zárolt beküldési állapot rögzíti;
+utólagos kliensoldali átírás nem módosítja az induló csomagot.
+
+A küldési napló partner- és címkódja a ténylegesen beküldött céladatot mutatja;
+a három célmező a napló üzenetében és a technikai alkalmazásnaplóban is szerepel,
+Authorization nélkül. A választóoldali tömeges beküldés nem kap felülíró mezőket.
+Az ismételt küldés, jogosultság-visszaellenőrzés és bizonytalan kimenet kezelése
+változatlan; bezárás/újranyitás után ismét az eredeti rendelési értékek jelennek meg.
 
 ## JSON-párosítás
 

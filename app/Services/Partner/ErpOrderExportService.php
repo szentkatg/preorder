@@ -3,7 +3,6 @@
 namespace App\Services\Partner;
 
 use App\Exports\ErpOrderExport;
-use App\Models\PartnerUser;
 use App\Models\Sku;
 use App\Models\SkuReplacement;
 use Carbon\CarbonImmutable;
@@ -19,8 +18,7 @@ class ErpOrderExportService
 {
     public function selectedOrders(array $ids): Collection
     {
-        $user = PartnerUser::find(auth('partner')->id());
-        abort_unless($user?->active && $user->role === PartnerUser::ROLE_SALES_REP, 403);
+        [$user] = app(ErpOrderApiAuthorization::class)->authorize();
         Validator::make(['selectedSummaryOrderIds' => $ids], [
             'selectedSummaryOrderIds' => ['required', 'array', 'min:1'],
             'selectedSummaryOrderIds.*' => ['required', 'integer', 'min:1'],
@@ -57,6 +55,7 @@ class ErpOrderExportService
 
     public function download(array $ids, array $input): BinaryFileResponse
     {
+        app(ErpOrderApiAuthorization::class)->authorize();
         // tempnam creates a private file; no public URL or reusable export is left behind.
         $path = tempnam(sys_get_temp_dir(), 'erp-orders-');
         if ($path === false) {

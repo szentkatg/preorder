@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Partner;
 
+use App\Imports\PartnerOrderMatrixImport;
 use App\Livewire\Partner\CatalogGroupOrder;
 use App\Livewire\Partner\OrderImport;
 use App\Models\Brand;
@@ -133,6 +134,20 @@ class OrderImportTest extends TestCase
         $nodes = (new \DOMXPath($document))->query('//input[@type="checkbox" and @value="'.$key.'"]');
         $this->assertSame(1, $nodes->length, 'Every preview row must keep its checkbox, including failed rows.');
         $this->assertSame(! $enabled, $nodes->item(0)->hasAttribute('disabled'));
+    }
+
+    public function test_import_rechecks_database_status_for_an_order_loaded_after_the_import_was_prepared(): void
+    {
+        $order = $this->orders['a'];
+        $import = new PartnerOrderMatrixImport($order);
+        Order::whereKey($order->id)->update(['status' => 'loaded']);
+        $import->collection(collect([collect([
+            json_encode(['version' => 1, 'type' => 'item', 'skus' => [4 => $this->sku->id]]), '', '', 99,
+        ])]));
+        $this->assertSame(2, (int) $order->items()->sole()->quantity);
+        $this->assertSame(0, $import->stats()['changed']);
+        $this->assertNotEmpty($import->stats()['warnings']);
+        $this->assertSame('loaded', $order->fresh()->status);
     }
 
     public function test_reference_completion_enables_and_selects_the_existing_checkbox_and_invalid_input_disables_it_again(): void

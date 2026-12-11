@@ -3,7 +3,11 @@
 namespace App\Livewire\Partner;
 
 use App\Livewire\Partner\Concerns\RequiresSelectedPartnerSeason;
+use App\Models\OrderType;
+use App\Services\Partner\ErpOrderApiAuthorization;
+use App\Services\Partner\ErpOrderApiPayload;
 use App\Services\Partner\ErpOrderApiService;
+use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\PartnerSeasonContext;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -25,24 +29,39 @@ class OrderErpApiSubmission extends Component
 
     public bool $confirmResend = false;
 
+    #[Locked]
+    public ?int $sheetOrderId = null;
+
+    public array $overrides = [];
+
     public function boot(): void
     {
         app()->setLocale((string) session('partner.locale', 'hu'));
     }
 
-    public function mount(): void
+    public function mount(?int $sheetOrderId = null): void
     {
         $this->seasonId = PartnerSeasonContext::id();
+        if ($sheetOrderId !== null) {
+            app(ErpOrderApiAuthorization::class)->authorize();
+            app(ErpOrderExportService::class)->selectedOrders([$sheetOrderId]);
+        }
+        $this->sheetOrderId = $sheetOrderId;
     }
 
     #[On('open-order-erp-api')]
     public function prepare(array $orderIds): void
     {
         abort_if($this->batch['running'] ?? false, 409);
+        if ($this->sheetOrderId !== null) {
+            abort_unless(array_values(array_unique(array_map('intval', $orderIds))) === [$this->sheetOrderId], 403);
+        }
         $preview = app(ErpOrderApiService::class)->preview($orderIds);
         $this->resetValidation();
         $this->note = '';
         $this->confirmResend = false;
+        $this->overrides = $this->sheetOrderId !== null ? array_intersect_key($preview['orders'][0],
+            array_flip(['partner_code', 'address_code', 'order_type'])) : [];
         $this->batch = $preview + ['started' => false, 'running' => false, 'position' => 0, 'results' => [],
             'season_id' => PartnerSeasonContext::id(), 'partner_user_id' => auth('partner')->id(),
             'resend_count' => count(array_filter($preview['orders'], fn ($entry) => $entry['previous']))];
@@ -53,7 +72,13 @@ class OrderErpApiSubmission extends Component
         abort_unless($this->batch !== [] && ! $this->batch['started'], 409);
         $this->assertSeason();
         Validator::make(['note' => $this->note], ['note' => ['nullable', 'string', 'max:250']])->validate();
-        $entries = app(ErpOrderApiService::class)->prepare($this->batch['orders'], $this->note, $this->confirmResend, $this->batch['revision']);
+        $overrides = [];
+        if ($this->sheetOrderId !== null) {
+            abort_unless(count($this->batch['orders']) === 1 && $this->batch['orders'][0]['id'] === $this->sheetOrderId, 403);
+            $this->validate(['overrides.partner_code' => 'required|string', 'overrides.address_code' => 'required|string', 'overrides.order_type' => 'required|string']);
+            $overrides = app(ErpOrderApiPayload::class)->normalizeOverrides($this->overrides);
+        }
+        $entries = app(ErpOrderApiService::class)->prepare($this->batch['orders'], $this->note, $this->confirmResend, $this->batch['revision'], $overrides);
         $this->batch['orders'] = $entries;
         $this->batch['note'] = $this->note;
         $this->batch['resend'] = $this->confirmResend;
@@ -87,6 +112,7 @@ class OrderErpApiSubmission extends Component
         $this->batch = [];
         $this->note = '';
         $this->confirmResend = false;
+        $this->overrides = [];
         $this->resetValidation();
     }
 
@@ -98,6 +124,7 @@ class OrderErpApiSubmission extends Component
 
     public function render()
     {
-        return view('livewire.partner.order-erp-api-submission');
+        return view('livewire.partner.order-erp-api-submission', ['orderTypes' => $this->sheetOrderId !== null
+            ? OrderType::where('active', true)->orderBy('code')->get() : collect()]);
     }
 }

@@ -381,15 +381,10 @@ class SalesRepOrderSummaryService
 
                     'status' => $order->status,
 
-                    'status_label' => match ($order->status) {
-                        'submitted' => __('partner.status_submitted'),
-
-                        'draft' => __('partner.status_draft'),
-
-                        default => __('partner.status_in_progress'),
-                    },
+                    'status_label' => $order->statusLabel(),
 
                     'status_icon' => match ($order->status) {
+                        'loaded' => '📥',
                         'submitted' => '✅',
                         'draft' => '📝',
                         default => '⏳',

@@ -78,6 +78,11 @@ class SalesRepOrderSummary extends Component
 
     public function getCanExportErpProperty(): bool
     {
+        return $this->canSendErpApi;
+    }
+
+    public function getCanViewOrderCoverageProperty(): bool
+    {
         $user = auth('partner')->user();
 
         return $user?->active && $user->role === PartnerUser::ROLE_SALES_REP;

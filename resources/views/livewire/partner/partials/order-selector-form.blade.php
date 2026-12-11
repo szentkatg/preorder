@@ -120,9 +120,7 @@
                                                 @endif
                                             </td>
                                             <td class="whitespace-nowrap px-3 py-2">
-                                                {{ $contextOrder->isSubmitted()
-                                                    ? __('partner.status_submitted')
-                                                    : __('partner.status_draft') }}
+                                                {{ $contextOrder->statusLabel() }}
                                             </td>
                                             <td class="whitespace-nowrap px-3 py-2 text-right">
                                                 <button

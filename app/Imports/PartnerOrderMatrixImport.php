@@ -51,19 +51,20 @@ class PartnerOrderMatrixImport implements ToCollection
 
     public function collection(Collection $rows): void
     {
-        if ($this->isSubmittedOrder($this->order)) {
-            $this->warnings[] = [
-                'row' => null,
-                'column' => null,
-                'sku_id' => null,
-                'value' => null,
-                'message' => 'A rendelés már le van zárva.',
-            ];
-
-            return;
-        }
-
         DB::transaction(function () use ($rows) {
+            $this->order = Order::whereKey($this->order->id)->lockForUpdate()->firstOrFail();
+            if ($this->isSubmittedOrder($this->order)) {
+                $this->warnings[] = [
+                    'row' => null,
+                    'column' => null,
+                    'sku_id' => null,
+                    'value' => null,
+                    'message' => 'A rendelés már le van zárva.',
+                ];
+
+                return;
+            }
+
             foreach ($rows as $rowIndex => $row) {
                 $excelRowNumber = $rowIndex + 1;
                 $values = $row->toArray();

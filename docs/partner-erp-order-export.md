@@ -5,11 +5,11 @@ Az Excel-exporttól különálló, közvetlen beküldés leírása:
 
 ## Használat a partnerportálon
 
-A rendelésválasztó **Rendelések összesítése** listájában jelöld ki a kívánt rendeléseket, majd válaszd a **Kijelölt rendelések ERP-exportja** gombot. A funkció kizárólag aktív, `sales_rep` szerepű partnerfelhasználónak látható és hívható. Az adminbejelentkezés önmagában nem ad hozzáférést.
+A rendelésválasztó **Rendelések összesítése** listájában jelöld ki a kívánt rendeléseket, majd válaszd a **Kijelölt rendelések ERP-exportja** gombot. Az API-beküldéssel azonos jogosultság érvényes: a funkció kizárólag aktív, `sales_rep` szerepű partnerfelhasználónak látható és hívható, akinek az e-mail-címe az adminfelhasználók között is szerepel. Az egyezés nem érzékeny a kis- és nagybetűkre, illetve a szélső szóközökre. Az adminbejelentkezés önmagában nem ad hozzáférést. A Partner rendelés lefedettség továbbra is minden aktív területi képviselő számára elérhető.
 
 A felugró ablakban megadható a közös **Megjegyzés** (legfeljebb 250 karakter) és a kötelező **Kért szállítási határidő**. A dátumválasztó mellett a szerver az `ÉÉÉÉ-HH-NN` és `ÉÉÉÉ.HH.NN` formátumot is elfogadja. Az értékek az összes kiválasztott rendelés minden exportált sorára érvényesek. A Mégse nem módosít semmit.
 
-Az ablak megnyitásakor rögzítjük a kijelölt rendelésazonosítókat; a letöltéskor a szerver frissen ellenőrzi a felhasználó szerepét, aktív állapotát, valamint az összes rendeléshez tartozó cím és szezon hozzáférhetőségét. Jogosulatlan vagy közben elérhetetlenné vált rendelés esetén az egész export leáll; nem készül részleges fájl. A fájl tartalma a friss rendelési sorokból, nem a képernyő gyorsítótárazott összesítéseiből készül.
+Az ablak megnyitásakor rögzítjük a kijelölt rendelésazonosítókat; a letöltéskor a szerver frissen ellenőrzi a felhasználó szerepét, aktív állapotát, admin-e-mail-egyezését, valamint az összes rendeléshez tartozó cím és szezon hozzáférhetőségét. Jogosulatlan vagy közben elérhetetlenné vált rendelés esetén az egész export leáll; nem készül részleges fájl. A fájl tartalma a friss rendelési sorokból, nem a képernyő gyorsítótárazott összesítéseiből készül.
 
 ## Első munkalap: Munka1
 

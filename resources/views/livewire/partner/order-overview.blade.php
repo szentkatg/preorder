@@ -23,9 +23,7 @@
                     <div class="mt-1 text-sm text-gray-600">
                         {{ __('partner.status') }}:
                         <strong>
-                            {{ $this->selectedOrder->isSubmitted()
-                                ? __('partner.status_submitted')
-                                : __('partner.status_draft') }}
+                            {{ $this->selectedOrder->statusLabel() }}
                         </strong>
                     </div>
                 </div>

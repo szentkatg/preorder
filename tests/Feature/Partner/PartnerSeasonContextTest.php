@@ -31,6 +31,7 @@ use App\Models\Season;
 use App\Models\Size;
 use App\Models\Sku;
 use App\Models\Translation;
+use App\Models\User;
 use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\PartnerPortalNotice;
 use App\Services\Partner\PartnerSeasonContext;
@@ -111,6 +112,37 @@ class PartnerSeasonContextTest extends TestCase
         }
         $this->actingAs($this->user, 'partner');
         session([PartnerSeasonContext::SESSION_KEY => $this->season->id]);
+    }
+
+    public function test_order_sheet_api_button_is_visible_only_for_admin_matched_active_sales_representatives(): void
+    {
+        $order = $this->orders[$this->season->id];
+        Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])->assertDontSeeHtml('data-order-erp-api');
+        $admin = User::factory()->create(['email' => strtoupper($this->user->email)]);
+        Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
+            ->assertSeeHtml('data-order-erp-api')->call('openErpApi')
+            ->assertDispatched('open-order-erp-api', orderIds: [$order->id]);
+        foreach (['partner_admin', 'address_user'] as $role) {
+            $this->user->update(['role' => $role]);
+            $this->actingAs($this->user->fresh(), 'partner');
+            Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
+                ->assertDontSeeHtml('data-order-erp-api')->call('openErpApi')->assertForbidden();
+        }
+        $this->user->update(['role' => 'sales_rep']);
+        $this->actingAs($this->user->fresh(), 'partner');
+        $admin->delete();
+        Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
+            ->assertDontSeeHtml('data-order-erp-api')->call('openErpApi')->assertForbidden();
+    }
+
+    public function test_shared_order_sheet_never_exposes_api_sending_even_to_an_eligible_logged_in_user(): void
+    {
+        User::factory()->create(['email' => $this->user->email]);
+        $order = $this->orders[$this->season->id];
+        $share = OrderShareLink::create(['order_id' => $order->id, 'token' => str_repeat('a', 64), 'expires_at' => now()->addDay(),
+            'price_list_id' => $order->price_list_id, 'created_by_partner_user_id' => $this->user->id]);
+        Livewire::test(SharedCatalogGroupOrder::class, ['shareLink' => $share, 'catalogGroupName' => 'Bags'])
+            ->assertDontSeeHtml('data-order-erp-api')->call('openErpApi')->assertForbidden();
     }
 
     public function test_login_shows_credentials_first_and_lists_only_published_seasons_after_authentication(): void
@@ -315,6 +347,7 @@ class PartnerSeasonContextTest extends TestCase
 
     public function test_erp_export_rejects_orders_from_another_login_season(): void
     {
+        User::factory()->create(['email' => $this->user->email]);
         $this->expectException(HttpException::class);
         app(ErpOrderExportService::class)->selectedOrders([$this->orders[$this->season->id]->id, $this->orders[$this->other->id]->id]);
     }
@@ -747,6 +780,45 @@ class PartnerSeasonContextTest extends TestCase
         Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
             ->assertDontSeeHtml('data-order-reopen')->call('resetOrderToDraft');
         $this->assertSame($before, $order->fresh()->toArray());
+    }
+
+    public function test_loaded_order_shows_translated_status_but_never_a_reopen_button(): void
+    {
+        $order = $this->orders[$this->season->id];
+        $order->update(['status' => 'loaded', 'sordid' => 331330]);
+        Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
+            ->assertSee('Betöltve')->assertDontSeeHtml('data-order-reopen')
+            ->call('resetOrderToDraft')->assertHasErrors('orderSubmission');
+        session(['partner.locale' => 'en']);
+        Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
+            ->assertSee('Loaded')->assertDontSeeHtml('data-order-reopen');
+        $this->assertSame('loaded', $order->fresh()->status);
+    }
+
+    public function test_stale_order_sheet_cannot_edit_or_delete_a_loaded_order_and_api_event_refreshes_the_header(): void
+    {
+        $order = $this->orders[$this->season->id];
+        $page = Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags']);
+        $order->update(['status' => 'loaded', 'sordid' => 331330]);
+        $page->call('savePieceQuantity', $this->skus[$this->season->id]->id, 99)
+            ->call('saveAssortmentQuantity', $this->skus[$this->season->id]->id, 0)
+            ->call('save')->call('deleteOrder')->call('generateShareLink')
+            ->dispatch('orders-erp-api-finished')->assertSet('order.status', 'loaded')
+            ->assertSee('Betöltve')->assertDontSeeHtml('data-order-reopen');
+        $this->assertSame(2, (int) $order->items()->sole()->quantity);
+        $this->assertSame(0, $order->shareLinks()->count());
+        $this->assertSame('loaded', $order->fresh()->status);
+    }
+
+    public function test_shared_order_link_is_unavailable_after_erp_loading(): void
+    {
+        $order = $this->orders[$this->season->id];
+        $share = OrderShareLink::create(['order_id' => $order->id, 'token' => str_repeat('l', 64),
+            'price_list_id' => $order->price_list_id, 'expires_at' => now()->addDay(), 'created_by_partner_user_id' => $this->user->id]);
+        $this->assertTrue($share->isAvailable());
+        $order->update(['status' => 'loaded']);
+        $this->assertFalse($share->isAvailable());
+        Livewire::test(SharedCatalogGroupOrder::class, ['shareLink' => $share, 'catalogGroupName' => 'Bags'])->assertNotFound();
     }
 
     public function test_shared_link_cannot_reopen_even_when_a_sales_rep_is_logged_in(): void

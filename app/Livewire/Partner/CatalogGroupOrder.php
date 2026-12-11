@@ -15,11 +15,16 @@ use App\Models\PriceList;
 use App\Models\PriceListItem;
 use App\Models\Product;
 use App\Models\Sku;
+use App\Services\Partner\ErpOrderApiAuthorization;
+use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\OrderSharePriceLists;
 use App\Services\Partner\OrderSubmissionService;
+use App\Services\Partner\PartnerSeasonContext;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -91,14 +96,35 @@ class CatalogGroupOrder extends Component
 
     public ?string $generatedShareUrl = null;
 
+    public function getCanSendErpApiProperty(): bool
+    {
+        return ! $this->sharedMode && (int) PartnerSeasonContext::current()?->id === (int) $this->order->season_id
+            && app(ErpOrderApiAuthorization::class)->adminFor(auth('partner')->user()) !== null;
+    }
+
+    public function openErpApi(): void
+    {
+        abort_if($this->sharedMode, 403);
+        app(ErpOrderApiAuthorization::class)->authorize();
+        $orders = app(ErpOrderExportService::class)->selectedOrders([(int) $this->order->id]);
+        $this->dispatch('open-order-erp-api', orderIds: $orders->modelKeys())->to(OrderErpApiSubmission::class);
+    }
+
     public function getCanReopenOrderProperty(): bool
     {
-        if ($this->sharedMode || ! $this->order->isSubmitted()) {
+        if ($this->sharedMode || $this->order->isLoaded() || ! $this->order->isSubmitted()) {
             return false;
         }
         $user = PartnerUser::find(auth('partner')->id());
 
         return $user?->active && $user->role === PartnerUser::ROLE_SALES_REP;
+    }
+
+    #[On('orders-erp-api-finished')]
+    public function refreshAfterErpApi(): void
+    {
+        $this->order->refresh();
+        $this->matrixGroupsCache = null;
     }
 
     public function resetOrderToDraft(): void
@@ -119,12 +145,19 @@ class CatalogGroupOrder extends Component
             return;
         }
 
-        if ($this->order->isSubmitted()) {
+        $deleted = DB::transaction(function (): bool {
+            $this->order = Order::whereKey($this->order->id)->lockForUpdate()->firstOrFail();
+            if ($this->order->isSubmitted()) {
+                return false;
+            }
+            $this->order->items()->delete();
+            $this->order->delete();
+
+            return true;
+        });
+        if (! $deleted) {
             return;
         }
-
-        $this->order->items()->delete();
-        $this->order->delete();
 
         $this->redirectRoute('partner.orders.select', ['tab' => 'summary'], navigate: true);
     }
@@ -814,45 +847,52 @@ class CatalogGroupOrder extends Component
 
     protected function saveQuantities(array $quantities): void
     {
-        foreach ($quantities as $skuId => $quantity) {
-            $quantity = (int) $quantity;
-
-            // Recheck visibility for every write, including stale pages and zero-quantity deletes.
-            $sku = Sku::query()->forPartnerOrder($this->order)
-                ->with('assortmentComponents')->find($skuId);
-            if (! $sku) {
-                continue;
+        DB::transaction(function () use ($quantities): void {
+            // Serialize quantity writes with ERP completion, including stale browser tabs.
+            $this->order = Order::whereKey($this->order->id)->lockForUpdate()->firstOrFail();
+            if ($this->order->isSubmitted()) {
+                return;
             }
+            foreach ($quantities as $skuId => $quantity) {
+                $quantity = (int) $quantity;
 
-            if ($quantity <= 0) {
-                OrderItem::query()
-                    ->where('order_id', $this->order->id)
-                    ->where('sku_id', $skuId)
-                    ->delete();
+                // Recheck visibility for every write, including stale pages and zero-quantity deletes.
+                $sku = Sku::query()->forPartnerOrder($this->order)
+                    ->with('assortmentComponents')->find($skuId);
+                if (! $sku) {
+                    continue;
+                }
 
-                continue;
+                if ($quantity <= 0) {
+                    OrderItem::query()
+                        ->where('order_id', $this->order->id)
+                        ->where('sku_id', $skuId)
+                        ->delete();
+
+                    continue;
+                }
+
+                $unitPrice = $this->getProductPrice($sku->product_id, $this->order->price_list_id);
+
+                $assortmentContent = (int) $sku->assortmentComponents->sum('quantity');
+
+                $lineTotal = $assortmentContent > 0
+                    ? $quantity * $assortmentContent * $unitPrice
+                    : $quantity * $unitPrice;
+
+                OrderItem::updateOrCreate(
+                    [
+                        'order_id' => $this->order->id,
+                        'sku_id' => $skuId,
+                    ],
+                    [
+                        'quantity' => $quantity,
+                        'unit_price' => $unitPrice,
+                        'line_total' => $lineTotal,
+                    ]
+                );
             }
-
-            $unitPrice = $this->getProductPrice($sku->product_id, $this->order->price_list_id);
-
-            $assortmentContent = (int) $sku->assortmentComponents->sum('quantity');
-
-            $lineTotal = $assortmentContent > 0
-                ? $quantity * $assortmentContent * $unitPrice
-                : $quantity * $unitPrice;
-
-            OrderItem::updateOrCreate(
-                [
-                    'order_id' => $this->order->id,
-                    'sku_id' => $skuId,
-                ],
-                [
-                    'quantity' => $quantity,
-                    'unit_price' => $unitPrice,
-                    'line_total' => $lineTotal,
-                ]
-            );
-        }
+        });
     }
 
     public function navigateToCatalogGroup(
@@ -965,6 +1005,7 @@ class CatalogGroupOrder extends Component
 
         $partnerUser = $this->authorizeShareManagement();
 
+        $this->order->refresh();
         if ($this->order->isSubmitted()) {
             return;
         }

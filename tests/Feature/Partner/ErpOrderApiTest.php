@@ -14,6 +14,7 @@ use App\Models\ItemMainGroup;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderSheetType;
+use App\Models\OrderStatusLog;
 use App\Models\OrderType;
 use App\Models\Partner;
 use App\Models\PartnerAddress;
@@ -28,6 +29,8 @@ use App\Models\SkuReplacement;
 use App\Models\User;
 use App\Services\Partner\ErpOrderApiPayload;
 use App\Services\Partner\ErpOrderApiService;
+use App\Services\Partner\OrderStatusAuditRecorder;
+use App\Services\Partner\OrderSubmissionService;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Psr7\Uri;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -116,7 +119,7 @@ class ErpOrderApiTest extends TestCase
         return app(ErpOrderApiService::class)->send($entries[0], 'Közös megjegyzés', $resend, $revision);
     }
 
-    public function test_exact_payload_and_success_write_only_sordid_and_audit(): void
+    public function test_exact_payload_and_success_write_sordid_loaded_status_and_audit(): void
     {
         $before = $this->order->getAttributes();
         $items = DB::table('order_items')->get()->toJson();
@@ -134,7 +137,10 @@ class ErpOrderApiTest extends TestCase
         });
         Http::assertSentCount(1);
         $this->assertSame(331330, $this->order->fresh()->sordid);
-        $this->assertSame($before['status'], $this->order->fresh()->status);
+        $this->assertSame(Order::STATUS_LOADED, $this->order->fresh()->status);
+        $this->assertDatabaseHas('order_status_logs', ['order_id' => $this->order->id, 'event' => 'erp_loaded',
+            'from_status' => $before['status'], 'to_status' => Order::STATUS_LOADED, 'source' => 'erp_api',
+            'email_requested' => false, 'email_status' => 'not_applicable']);
         $this->assertSame($items, DB::table('order_items')->get()->toJson());
         $this->assertDatabaseHas('erp_order_api_attempts', ['order_id' => $this->order->id, 'status' => 'success', 'erp_sordid' => 331330, 'admin_user_id' => $this->admin->id]);
         $this->assertStringNotContainsString('private-test-token', ErpOrderApiAttempt::first()->toJson());
@@ -159,6 +165,56 @@ class ErpOrderApiTest extends TestCase
         $this->assertSame($item['SelPrc'], $item['OrignalSelPrc']);
     }
 
+    public function test_draft_order_becomes_loaded_and_confirmed_resend_does_not_duplicate_the_status_transition(): void
+    {
+        $this->order->update(['status' => 'draft']);
+        $this->assertSame('success', $this->send()['status']);
+        $this->assertDatabaseHas('order_status_logs', ['from_status' => 'draft', 'to_status' => 'loaded']);
+        $this->assertSame('success', $this->send(resend: true)['status']);
+        $this->assertSame('loaded', $this->order->fresh()->status);
+        $this->assertSame(1, OrderStatusLog::count());
+        $this->assertSame(2, ErpOrderApiAttempt::count());
+        Http::assertSentCount(2);
+    }
+
+    public function test_loaded_order_cannot_be_reopened_or_downgraded_by_normal_submission(): void
+    {
+        $this->send();
+        try {
+            app(OrderSubmissionService::class)->reopen($this->order->id);
+            $this->fail('A loaded order must remain locked.');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('orderSubmission', $error->errors());
+        }
+        $this->assertFalse(app(OrderSubmissionService::class)->submit($this->order->id, false)['submitted']);
+        $this->assertSame('loaded', $this->order->fresh()->status);
+        $this->assertSame(1, OrderStatusLog::count());
+    }
+
+    public function test_loaded_order_status_cannot_be_changed_by_admin_model_update(): void
+    {
+        $this->order->update(['status' => 'loaded']);
+        try {
+            $this->order->update(['status' => 'draft']);
+            $this->fail('A loaded order must not be reopened through the admin model.');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('status', $error->errors());
+        }
+        $this->assertSame('loaded', $this->order->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_failed_status_audit_rolls_back_both_loaded_status_and_sordid(): void
+    {
+        $this->mock(OrderStatusAuditRecorder::class)->shouldReceive('transition')->once()->andThrow(new \RuntimeException('audit unavailable'));
+        $this->assertSame('uncertain', $this->send()['status']);
+        $this->assertSame('submitted', $this->order->fresh()->status);
+        $this->assertNull($this->order->fresh()->sordid);
+        $this->assertSame('sending', ErpOrderApiAttempt::sole()->status);
+        $this->assertSame(0, OrderStatusLog::count());
+        Http::assertSentCount(1);
+    }
+
     #[DataProvider('badResponses')]
     public function test_only_documented_success_updates_sordid(int $httpStatus, mixed $body, string $expected): void
     {
@@ -167,6 +223,8 @@ class ErpOrderApiTest extends TestCase
         $result = $this->send(resend: true);
         $this->assertSame($expected, $result['status']);
         $this->assertSame(12345, $this->order->fresh()->sordid);
+        $this->assertSame('submitted', $this->order->fresh()->status);
+        $this->assertSame(0, OrderStatusLog::count());
         Http::assertSentCount(1);
     }
 
@@ -308,6 +366,111 @@ class ErpOrderApiTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(fn ($request) => $request['Create']['OrderNumber'] === 'VEK-005497' && $request['Create']['Note'] === 'Közös');
         $page->call('close')->assertSet('batch', []);
+    }
+
+    public function test_order_sheet_submission_overrides_only_outgoing_destination_and_keeps_stored_order_details(): void
+    {
+        $type = OrderType::firstOrCreate(['code' => 'VRBELO'], ['name' => 'Bolti', 'active' => true]);
+        $before = $this->order->fresh()->getAttributes();
+        $partner = $this->order->partner->getAttributes();
+        $address = $this->order->partnerAddress->getAttributes();
+        $items = DB::table('order_items')->get()->toJson();
+        $expected = app(ErpOrderApiPayload::class)->build($this->order->id, '');
+        $expected['Create']['Partnid'] = 50221;
+        $expected['Create']['ShippingAddrid'] = 113774;
+        $expected['Create']['Sorddocid'] = $type->code;
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->assertSet('overrides.partner_code', 'P00045447')->assertSet('overrides.address_code', '00113717')
+            ->assertSet('overrides.order_type', 'VRELO')->assertSee('Csak ehhez a beküldéshez')
+            ->set('overrides.partner_code', ' p00050221 ')->set('overrides.address_code', '000113774')
+            ->set('overrides.order_type', $type->code)->call('start')->assertHasNoErrors();
+        Http::assertSent(fn ($request) => $request->data() === $expected);
+        Http::assertSentCount(1);
+        $this->assertSame(array_diff_key($before, array_flip(['sordid', 'status', 'updated_at'])),
+            array_diff_key($this->order->fresh()->getAttributes(), array_flip(['sordid', 'status', 'updated_at'])));
+        $this->assertSame(331330, $this->order->fresh()->sordid);
+        $this->assertSame(Order::STATUS_LOADED, $this->order->fresh()->status);
+        $this->assertDatabaseHas('order_status_logs', ['order_id' => $this->order->id, 'event' => 'erp_loaded', 'source' => 'erp_sheet']);
+        $this->assertSame($partner, $this->order->partner->fresh()->getAttributes());
+        $this->assertSame($address, $this->order->partnerAddress->fresh()->getAttributes());
+        $this->assertSame($items, DB::table('order_items')->get()->toJson());
+        $attempt = ErpOrderApiAttempt::sole();
+        $this->assertSame('P00050221', $attempt->partner_code);
+        $this->assertSame('000113774', $attempt->address_code);
+        $this->assertStringContainsString('VRBELO', $attempt->message);
+    }
+
+    public function test_bulk_submission_cannot_enable_overrides_by_injecting_the_public_form_values(): void
+    {
+        Livewire::test(OrderErpApiSubmission::class)->call('prepare', [$this->order->id])
+            ->assertDontSee('data-erp-api-overrides')->set('overrides.partner_code', 'P999')
+            ->set('overrides.address_code', '999')->set('overrides.order_type', 'VRBELO')->call('start')->assertHasNoErrors();
+        Http::assertSent(fn ($request) => $request['Create']['Partnid'] === 45447 && $request['Create']['ShippingAddrid'] === 113717
+            && $request['Create']['Sorddocid'] === 'VRELO');
+    }
+
+    public function test_order_sheet_rejection_does_not_change_the_original_destination_or_sordid(): void
+    {
+        $this->apiStub = fn () => Http::response('"Partner and address do not match"', 400);
+        $before = $this->order->fresh()->getAttributes();
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('overrides.partner_code', 'P123')->set('overrides.address_code', '456')->call('start')
+            ->assertHasNoErrors()->assertSet('batch.results.0.status', 'rejected')->assertSee('Partner and address do not match');
+        $this->assertSame($before, $this->order->fresh()->getAttributes());
+        $this->assertStringContainsString('VRELO', ErpOrderApiAttempt::sole()->message);
+    }
+
+    #[DataProvider('invalidOverrides')]
+    public function test_invalid_order_sheet_overrides_block_the_request(string $key, mixed $value): void
+    {
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id])
+            ->set('overrides.'.$key, $value)->call('start')->assertHasErrors();
+        Http::assertNothingSent();
+        $this->assertSame(0, ErpOrderApiAttempt::count());
+    }
+
+    public static function invalidOverrides(): array
+    {
+        return [['partner_code', 'P0'], ['partner_code', 'P35X'], ['partner_code', 'P2147483648'],
+            ['address_code', '0'], ['address_code', '-1'], ['address_code', '1e3'], ['address_code', ''],
+            ['order_type', 'UNKNOWN'], ['Cart', ['Items' => []]]];
+    }
+
+    public function test_prepared_destination_override_cannot_be_changed_before_sending(): void
+    {
+        $service = app(ErpOrderApiService::class);
+        $preview = $service->preview([$this->order->id]);
+        $entries = $service->prepare($preview['orders'], '', false, $preview['revision'], ['partner_code' => 'P123']);
+        $entries[0]['overrides']['partner_code'] = 'P456';
+        try {
+            $service->send($entries[0], '', false, $preview['revision']);
+            $this->fail('Changed destination must not be sent');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('erpApi', $e->errors());
+        }
+        Http::assertNothingSent();
+        $this->assertSame(0, ErpOrderApiAttempt::count());
+    }
+
+    public function test_bound_order_sheet_modal_rejects_another_order_and_requires_explicit_resend(): void
+    {
+        $other = $this->order->replicate();
+        $other->reference_number = 'OTHER';
+        $other->save();
+        Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$other->id])->assertForbidden();
+        $this->send();
+        $page = Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id])->call('prepare', [$this->order->id]);
+        $page->call('start')->assertHasErrors(['erpApi']);
+        Http::assertSentCount(1);
+        $page->set('confirmResend', true)->call('start')->assertHasNoErrors();
+        Http::assertSentCount(2);
+    }
+
+    public function test_order_sheet_binding_is_locked_against_client_changes(): void
+    {
+        $page = Livewire::test(OrderErpApiSubmission::class, ['sheetOrderId' => $this->order->id]);
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+        $page->set('sheetOrderId', null);
     }
 
     public function test_locked_batch_cannot_be_forged(): void

@@ -23,6 +23,7 @@ use App\Models\Season;
 use App\Models\Size;
 use App\Models\Sku;
 use App\Models\SkuReplacement;
+use App\Models\User;
 use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\ErpOrderXlsxWriter;
 use Carbon\CarbonImmutable;
@@ -36,6 +37,7 @@ use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class ErpOrderExportTest extends TestCase
@@ -45,6 +47,8 @@ class ErpOrderExportTest extends TestCase
     private Season $season;
 
     private PartnerUser $user;
+
+    private User $admin;
 
     private Order $order;
 
@@ -101,6 +105,7 @@ class ErpOrderExportTest extends TestCase
         $this->user = PartnerUser::create(['partner_id' => $partners[0]->id, 'role' => 'sales_rep',
             'name' => 'Képviselő', 'email' => 'erp-export@example.test', 'password' => 'password', 'active' => true]);
         $this->user->partners()->attach([$partners[0]->id, $partners[1]->id]);
+        $this->admin = User::factory()->create(['email' => 'ERP-EXPORT@example.test']);
         $this->actingAs($this->user, 'partner');
     }
 
@@ -292,6 +297,38 @@ class ErpOrderExportTest extends TestCase
         Livewire::test(SalesRepOrderSummary::class)
             ->set('selectedSummaryOrderIds', [(string) $this->order->id, (string) $this->deniedOrder->id])
             ->call('openErpExport')->assertForbidden();
+    }
+
+    public function test_representative_without_matching_admin_email_cannot_see_or_invoke_erp_export_but_keeps_coverage(): void
+    {
+        $this->admin->delete();
+        Livewire::test(SalesRepOrderSummary::class)->call('loadSummary')
+            ->assertDontSeeHtml('wire:click="openErpExport"')->assertSee(__('partner.partner_order_coverage'))
+            ->set('selectedSummaryOrderIds', [$this->order->id])->call('openErpExport')->assertForbidden();
+        Livewire::test(SalesRepOrderSummary::class)->call('exportErpOrders')->assertForbidden()->assertNoFileDownloaded();
+    }
+
+    public function test_admin_email_match_ignores_case_and_surrounding_spaces(): void
+    {
+        $this->admin->update(['email' => '  ERP-EXPORT@example.test  ']);
+        Livewire::test(SalesRepOrderSummary::class)->call('loadSummary')->assertSeeHtml('wire:click="openErpExport"')
+            ->set('selectedSummaryOrderIds', [$this->order->id])->call('openErpExport')->assertSet('showErpExportModal', true);
+    }
+
+    public function test_deleted_admin_match_blocks_an_export_prepared_earlier(): void
+    {
+        $this->item('black-M', 3);
+        $page = Livewire::test(SalesRepOrderSummary::class)->set('selectedSummaryOrderIds', [$this->order->id])
+            ->call('openErpExport')->assertSet('showErpExportModal', true);
+        $this->admin->delete();
+        $page->set('erpExportDeliveryDate', '2027-02-01')->call('exportErpOrders')->assertForbidden()->assertNoFileDownloaded();
+    }
+
+    public function test_export_service_also_rejects_representatives_without_an_admin_match(): void
+    {
+        $this->admin->delete();
+        $this->expectException(HttpException::class);
+        $this->export();
     }
 
     public function test_modal_validates_note_and_date_and_exports_only_the_frozen_selection(): void

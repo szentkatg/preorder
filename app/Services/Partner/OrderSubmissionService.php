@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
 use Throwable;
 
@@ -87,6 +88,9 @@ class OrderSubmissionService
             $order = $user->accessibleOrdersQuery()->whereKey($orderId)
                 ->where('season_id', PartnerSeasonContext::id())->lockForUpdate()->first();
             abort_unless($order instanceof Order, 403);
+            if ($order->isLoaded()) {
+                throw ValidationException::withMessages(['orderSubmission' => __('partner.loaded_order_locked')]);
+            }
             if ($order->isSubmitted()) {
                 $before = $order->status;
                 $order->update(['status' => 'draft', 'submitted_at' => null]);

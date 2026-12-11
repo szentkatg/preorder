@@ -378,6 +378,10 @@
                         {{ __('partner.reset_order_to_draft') }}
                     </button>
                 @endif
+                @if($this->canSendErpApi)
+                    <button type="button" wire:click="openErpApi" data-order-erp-api
+                        class="rounded bg-indigo-700 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-600">{{ __('partner.erp_api_send_order') }}</button>
+                @endif
                 <x-partner-language-selector />
             </div>
         </div>
@@ -445,6 +449,9 @@
                 <div class="mt-1" data-order-reference-number>
                     {{ __('partner.reference_number') }}:
                     <strong>{{ $order->reference_number }}</strong>
+                </div>
+                <div class="mt-1" data-order-status>
+                    {{ __('partner.status') }}: <strong>{{ $order->statusLabel() }}</strong>
                 </div>
             
                 <div class="mt-1">
@@ -949,6 +956,10 @@
     </div>
 
     @include('livewire.partner.partials.order-import-feedback')
+
+    @if($this->canSendErpApi)
+        <livewire:partner.order-erp-api-submission :sheet-order-id="$order->id" :key="'order-sheet-erp-api-'.$order->id" />
+    @endif
 
 
     @if ($showImageModal)
