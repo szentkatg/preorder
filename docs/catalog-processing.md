@@ -50,6 +50,30 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 - A lista keresője fájlnév-, modellkód- és terméknévtöredékre szűr. A keresés
   mezőelhagyásra vagy Enterre frissül. Az oldalméret 25, 50 vagy 100 találat;
   a kijelölés ugyanazt a szűrést követi, nem csak az aktuális találati oldalt.
+- A felismerés a fájlnév `_`-rel elválasztott részeit külön is ellenőrzi:
+  a kötőjelek és szóközök nélküli modellkódot vagy modellnevet tartalmazó rész
+  is találat lehet, például `IMG_prefixEMIRO-W27front_BLACK_01.jpg`.
+  Egyértelmű modellkód esetén az elsőbbséget élvez a névvel szemben; ennek
+  hiányában az egyértelmű modellnév használható. Több azonos nevű modellnél
+  nem választ önkényesen. Az új felismeréshez az 1. művelettel új fotóelőnézet
+  indítható ugyanabból a feltöltésből; régi javaslatot nem írunk felül automatikusan.
+- A kereső az új célfájl nevére és a szín kódjára/nevére is keres. Enter,
+  mezőelhagyás vagy a **Keresés** gomb a legutóbb beírt értéket alkalmazza.
+  A **Rendezés** és **Irány** választó a teljes szűrt listát rendezi (nem csak
+  az aktuális oldalt): eredeti sorrend, fájlnév, modellkód, modellnév, szín, állapot.
+  A megfelelő oszlopfejlécre kattintva is váltható a rendezés.
+- Már alkalmazott fotónál a **Hozzárendelés módosítása** gomb használható
+  `Process:Catalog` és `Apply:Catalog` jogosultsággal, a szükséges képtörzs-jogokkal.
+  Modell, szín és képsorszám választható; külön checkboxos megerősítés kell.
+  Foglalt célpozíciót és közben megváltozott képet/hivatkozást nem ír felül.
+  Ha a kép már törzsbeli hivatkozásként is szerepelt, a linket átvezeti az új
+  modellhez; a korábban lecserélt eredeti képhivatkozást visszaállítja, ha van
+  ellenőrizhető előzménye. Más képpozíciók változatlanok. Ha még csak a fotócsomag
+  volt alkalmazva, a törzshöz továbbra is a 4. művelet szükséges.
+  Az eredeti párosítás **Új hozzárendeléssel felváltva** státuszban marad meg,
+  az új alkalmazott sor és a képhivatkozás-módosítás naplója felhasználóval,
+  időponttal rögzül. A régi fizikai képet nem törli. A már közzétett, ellenőrizhető
+  képből a privát munkafájlok takarítása után is elvégezhető az áthelyezés.
 - A **Kép nélküli termékek** listába a munkamenet szezon/márka/rendelőlaptípus
   hatókörének azok a modelljei kerülnek, amelyekre az aktuális fotófutás nem
   tartalmaz modelljavaslatot. A meglévő törzsbeli képeket ez nem törli.

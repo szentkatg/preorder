@@ -87,7 +87,8 @@
                 <p class="catalog-note" style="margin-top:8px">A gombok előnézetet készítenek, nem módosítják rögtön a törzset. Az 1. művelet külön, átnevezett fotócsomagot készít; a 4. művelet kapcsolja annak képeit a törzshöz. A 2–3. művelet új PDF-verzióval fotóátnevezés nélkül ismételhető. Nincs OCR vagy külső AI-szolgáltatás.</p>
             </div>
             <div class="catalog-toolbar">
-                <label>Keresés szótöredékkel <input type="search" wire:model.blur="search" wire:keydown.enter="$refresh" placeholder="Fájlnév, modellkód vagy terméknév"></label>
+                <label>Keresés szótöredékkel <input type="search" wire:model="search" wire:change="applyFilters" wire:keydown.enter.prevent="applyFilters" placeholder="Forrás- vagy célfájlnév, modellkód, terméknév, szín"></label>
+                <x-filament::button color="gray" wire:click="applyFilters">Keresés</x-filament::button>
                 <label>Találatok oldalanként <select wire:model.live="perPage"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
                 <label>Korábbi futások
                     <select wire:model.live="runId"><option value="">Válasszon…</option>
@@ -142,7 +143,10 @@
                 </details>
             @endif
             <div class="catalog-toolbar">
-                <label>Állapot <select wire:model.live="stateFilter"><option value="">Minden állapot</option>@foreach(['proposed','review','missing','unchanged','blocked','diagnostic','applied','rolled_back'] as $state)<option value="{{ $state }}">{{ static::stateLabel($state) }}</option>@endforeach</select></label>
+                <label>Állapot <select wire:model.live="stateFilter"><option value="">Minden állapot</option>@foreach(['proposed','review','missing','unchanged','blocked','diagnostic','applied','rolled_back','superseded'] as $state)<option value="{{ $state }}">{{ static::stateLabel($state) }}</option>@endforeach</select></label>
+                <label>Rendezés <select wire:model.live="sortBy">@foreach(static::sortOptions() as $key => $label)<option value="{{ $key }}">{{ $label }}</option>@endforeach</select></label>
+                <label>Irány <select wire:model.live="sortDirection"><option value="asc">Növekvő</option><option value="desc">Csökkenő</option></select></label>
+                <span wire:loading wire:target="applyFilters,stateFilter,sortBy,sortDirection">Lista frissítése…</span>
                 @if($this->reviewable($run) && $run->operation !== 'validation')
                     <x-filament::button color="gray" wire:click="selectAll">Minden szűrt javaslat kijelölése</x-filament::button>
                     <x-filament::button color="gray" wire:click="clearSelection">Kijelölés visszavonása</x-filament::button>
@@ -162,14 +166,17 @@
             </div>
             @if($items)
                 <div style="overflow:auto">
-                    <table><thead><tr><th style="width:30px">Kijelölés</th><th>Termék / forrás</th><th>Jelenlegi érték / fotó</th><th>Javaslat / katalógusbeli fotó</th><th>Állapot, ellenőrzés</th><th>Művelet</th></tr></thead><tbody>
+                    <p class="catalog-note">{{ $items->total() }} szűrt találat. A rendezés a teljes találati listára érvényes.</p>
+                    <table><thead><tr><th style="width:30px">Kijelölés</th><th><button type="button" wire:click="sortItems('label')">Termék / forrás ↕</button></th><th>Jelenlegi érték / fotó</th><th><button type="button" wire:click="sortItems('model_code')">Javaslat / katalógusbeli fotó ↕</button></th><th><button type="button" wire:click="sortItems('state')">Állapot, ellenőrzés ↕</button></th><th>Művelet</th></tr></thead><tbody>
                         @forelse($items as $item)
                             <tr wire:key="catalog-item-{{ $item->id }}">
                                 <td>@if($this->reviewable($run) && $item->isApplicable())<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
                                 <td>{{ $item->label }}</td>
                                 <td>
                                     @if($item->kind === 'photos')
-                                        @if(isset($run->summary['cleanup']))
+                                        @if(isset($run->summary['cleanup']) && ($item->applied['image_url'] ?? null))
+                                            <a href="{{ asset($item->applied['image_url']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ asset($item->applied['image_url']) }}" alt="Közzétett termékfotó"></a>
+                                        @elseif(isset($run->summary['cleanup']))
                                             <span class="catalog-note">Az előnézeti képet törölték.</span>
                                         @else
                                             <a href="{{ route('admin.catalog-processing.image',[$item,'variant'=>'original']) }}" target="_blank" rel="noopener"><img loading="lazy" class="catalog-thumb" src="{{ route('admin.catalog-processing.image',$item) }}" alt="Feltöltött termékfotó"></a>
@@ -230,7 +237,11 @@
                                     @endif
                                     @if($item->evidence['note'] ?? null)<p class="catalog-note">{{ $item->evidence['note'] }}</p>@endif
                                 </td>
-                                <td>@if($this->reviewable($run) && in_array($item->kind,['metadata','photos']) && !in_array($item->state,['applied','rolled_back']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif</td>
+                                <td>
+                                    @if($this->reviewable($run) && in_array($item->kind,['metadata','photos']) && !in_array($item->state,['applied','rolled_back','superseded']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif
+                                    @if($item->kind === 'photos' && $item->state === 'applied' && in_array($run->status,['ready','applied']) && auth('web')->user()?->can('Apply:Catalog'))<x-filament::button size="xs" color="warning" wire:click="editItem({{ $item->id }})">Hozzárendelés módosítása</x-filament::button>@endif
+                                    @if($item->evidence['reassigned_to_photo'] ?? null)<p class="catalog-note">Új párosítás: #{{ $item->evidence['reassigned_to_photo'] }}. A korábbi adatok naplóként megmaradtak.</p>@endif
+                                </td>
                             </tr>
                         @empty<tr><td colspan="6">Nincs megjeleníthető tétel.</td></tr>@endforelse
                     </tbody></table>
@@ -252,7 +263,7 @@
         @endif
     </div>
     <x-filament::modal id="catalog-proposal-edit" width="2xl" x-on:modal-closed.window="if ($event.detail.id === 'catalog-proposal-edit' && $wire.isEditing) $wire.closeEditor()">
-        <x-slot name="heading">Javaslat javítása</x-slot>
+        <x-slot name="heading">{{ $editingAppliedPhoto ? 'Alkalmazott fotó hozzárendelésének módosítása' : 'Javaslat javítása' }}</x-slot>
         <form wire:submit="saveItem" class="catalog-workbench">
             @if($errors->any())<div class="catalog-warning" role="alert">@foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach</div>@endif
             @if($run?->operation === 'metadata')
@@ -270,12 +281,16 @@
                 <div class="catalog-edit">
                     <label for="proposal-product">Termék</label><select id="proposal-product" wire:model.live="edit.product_id" required><option value="">Válasszon…</option>@foreach($products as $product)<option value="{{ $product->id }}">{{ $product->model_code }} – {{ $product->name_hu }}</option>@endforeach</select>
                     @error('edit.product_id')<p id="proposal-product-error" class="catalog-warning" role="alert" style="grid-column:1/-1">{{ $message }}</p>@enderror
-                    <label for="proposal-color">Szín</label><select id="proposal-color" wire:key="catalog-proposal-color-{{ $editingId ?? 'none' }}-{{ (int)($edit['product_id'] ?? 0) }}" wire:model="edit.color_id" wire:loading.attr="disabled" wire:target="edit.product_id" required><option value="">Válasszon…</option>@foreach(($products->firstWhere('id',(int)($edit['product_id'] ?? 0))?->colors ?? []) as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select>
+                    <label for="proposal-color">Szín</label><select id="proposal-color" wire:key="catalog-proposal-color-{{ $editingId ?? 'none' }}-{{ (int)($edit['product_id'] ?? 0) }}" wire:model.live="edit.color_id" wire:loading.attr="disabled" wire:target="edit.product_id" required><option value="">Válasszon…</option>@foreach(($products->firstWhere('id',(int)($edit['product_id'] ?? 0))?->colors ?? []) as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select>
                     @error('edit.color_id')<p id="proposal-color-error" class="catalog-warning" role="alert" style="grid-column:1/-1">{{ $message }}</p>@enderror
                     <label for="proposal-ordinal">Képsorszám</label><input id="proposal-ordinal" type="number" min="0" max="999" wire:model="edit.ordinal" required>
                 </div><p class="catalog-note">Modellváltás után válassza ki újra a színt. 0 = elsődleges kép, utótag nélkül. 1, 2… = további képek. Az új fájlnevet a rendszer képezi.</p>
             @endif
-            <div class="catalog-toolbar"><x-filament::button type="submit">Javaslat mentése</x-filament::button><x-filament::button type="button" color="gray" wire:click="closeEditor">Mégsem</x-filament::button></div>
+            @if($editingAppliedPhoto)
+                <p class="catalog-warning">Ez már alkalmazott párosítás. Ha a fotó a terméktörzsbe is bekerült, a hivatkozását az új modellhez és színhez helyezzük át. Más képeket nem írunk felül. A régi képfájl és a módosítás előzménye megmarad. Ha még csak a fotócsomagot alkalmazta, a törzshöz továbbra is a 4. művelet szükséges.</p>
+                <label><input type="checkbox" wire:model="edit.confirm_reassignment"> Megerősítem az alkalmazott fotó hozzárendelésének módosítását.</label>
+            @endif
+            <div class="catalog-toolbar"><x-filament::button type="submit">{{ $editingAppliedPhoto ? 'Áthelyezés alkalmazása' : 'Javaslat mentése' }}</x-filament::button><x-filament::button type="button" color="gray" wire:click="closeEditor">Mégsem</x-filament::button></div>
         </form>
     </x-filament::modal>
     <x-filament::modal id="catalog-photo-picker" width="7xl" x-on:modal-closed.window="if ($event.detail.id === 'catalog-photo-picker' && $wire.photoProductId) $wire.closePhotoPicker()">
@@ -295,7 +310,7 @@
                         @endif
                     </div>
                     <div>
-                        <label>Keresés a szabad képek fájlnevében <input type="search" wire:model.blur="photoSearch" wire:keydown.enter="$refresh"></label>
+                        <label>Keresés a szabad képek fájlnevében <input type="search" wire:model="photoSearch" wire:change="applyPhotoFilters" wire:keydown.enter.prevent="applyPhotoFilters"></label>
                         <p class="catalog-note">A még meg nem erősített képi javaslatok is választhatók. A biztos fájlnévpárosítások, kézzel mentett és már alkalmazott képek nem szabadok. {{ $freePhotos->total() }} kép.</p>
                         <div class="catalog-photo-gallery">
                             @forelse($freePhotos as $freePhoto)

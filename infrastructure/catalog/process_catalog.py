@@ -45,6 +45,15 @@ def filename_identity(name, products):
     """Use unique filename facts independently, never replace them with a visual guess."""
     stem = Path(name).stem.upper()
     compact = normalized(stem)
+    # Studio filenames often wrap identity in underscore-delimited text, e.g.
+    # IMG_123-prefix-EMIRO-W27-front_BLACK_01.jpg. Inspect those fields separately;
+    # never join unrelated fields to manufacture a model name/code.
+    fields = [normalized(part) for part in stem.split('_') if part] if '_' in stem else []
+    def field_contains(value):
+        value = normalized(value or '')
+        return bool(value) and any(value == field or (len(value) >= 4 and
+            re.search(re.escape(value) + r'(?![0-9])', field)) for field in fields)
+
     models = []
     for product in products:
         code = normalized(product['model_code'])
@@ -54,11 +63,16 @@ def filename_identity(name, products):
                          (compact.startswith(code + normalized(color['name'])) and
                           compact[len(code + normalized(color['name'])):].isdigit())
                          for color in product['colors'] if normalized(color['name']))
-        if pattern(product['model_code']).search(stem) or structured:
+        if pattern(product['model_code']).search(stem) or structured or field_contains(product['model_code']):
             models.append(product)
+    model_source = 'code'
+    if not models:
+        model_source = 'name'
+        models = [product for product in products if normalized(product.get('name') or '') and
+                  (any(pattern(product['name']).search(part) for part in stem.split('_')) or field_contains(product['name']))]
     result = {'model_identified': len(models) == 1, 'color_identified': False,
               'product_id': models[0]['id'] if len(models) == 1 else None, 'color_id': None,
-              'issues': []}
+              'model_source': model_source if len(models) == 1 else None, 'issues': []}
     if len(models) > 1:
         result['issues'].append('A fájlnév több modellre illeszkedik.')
     if len(models) != 1:
@@ -76,9 +90,10 @@ def filename_identity(name, products):
         return result
     product = models[0]
     # Remove the model first: digits in the model must not masquerade as colour codes.
-    rest = pattern(product['model_code']).sub(' ', stem)
-    if rest == stem and compact.startswith(normalized(product['model_code'])):
-        rest = compact[len(normalized(product['model_code'])):]
+    rest = '_'.join(normalized(part).replace(normalized(product['model_code']), '')
+                    .replace(normalized(product.get('name', '')), '') if product.get('name') else
+                    normalized(part).replace(normalized(product['model_code']), '')
+                    for part in stem.split('_'))
     colors = []
     for color in product['colors']:
         color_name = normalized(color['name'])

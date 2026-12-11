@@ -60,6 +60,37 @@ class CatalogWorkerTest(unittest.TestCase):
         self.assertFalse(worker.filename_identity('XB10024W27X.jpg', products)['model_identified'])
         self.assertFalse(worker.filename_identity('B10024W270.jpg', products)['model_identified'])
 
+    def test_underscore_fields_recognize_embedded_model_names_and_codes_without_hyphens(self):
+        products = [{'id': 1, 'model_code': 'B10-024W27', 'name': 'EMIRO-W27', 'colors': [
+            {'id': 3, 'code': '01', 'name': 'BLACK'}, {'id': 4, 'code': '02', 'name': 'NAVY'}]},
+            {'id': 2, 'model_code': 'B03028W27', 'name': 'OTHER', 'colors': []}]
+        for name in ['shot_prefixEMIRO-W27front_BLACK_1.jpg', 'shot_EMIROW27_BLACK.jpg',
+                     'IMG_prefixB10-024W27front_BLACK_1.jpg', 'IMG_prefixB10024W27front_01_1.jpg']:
+            with self.subTest(name=name):
+                identity = worker.filename_identity(name, products)
+                self.assertEqual((1, 3), (identity['product_id'], identity['color_id']))
+                self.assertTrue(identity['model_identified'])
+                self.assertTrue(identity['color_identified'])
+        identity = worker.filename_identity('shot_EMIRO-W27_front.jpg', products)
+        self.assertEqual('name', identity['model_source'])
+        self.assertEqual(1, identity['product_id'])
+        self.assertFalse(identity['color_identified'])
+        self.assertFalse(worker.filename_identity('IMG_B10024W270_BLACK.jpg', products)['model_identified'])
+
+    def test_filename_model_code_takes_priority_over_names_but_duplicate_names_are_ambiguous(self):
+        products = [{'id': 1, 'model_code': 'B10024W27', 'name': 'EMIRO', 'colors': []},
+                    {'id': 2, 'model_code': 'B03028W27', 'name': 'EMIRO', 'colors': []}]
+        identity = worker.filename_identity('studio_EMIRO_front.jpg', products)
+        self.assertFalse(identity['model_identified'])
+        self.assertTrue(identity['issues'])
+        identity = worker.filename_identity('studio_B03028W27_EMIRO_front.jpg', products)
+        self.assertEqual(2, identity['product_id'])
+        self.assertEqual('code', identity['model_source'])
+        products[1]['name'] = None
+        self.assertEqual(1, worker.filename_identity('studio_prefixEMIROfront_01.jpg', products)['product_id'])
+        # A name may not be manufactured by concatenating unrelated underscore fields.
+        self.assertFalse(worker.filename_identity('studio_EM_IR_O_front.jpg', products)['model_identified'])
+
     def test_filename_ambiguities_are_not_promoted_to_certain_identifications(self):
         products = [{'id': 1, 'model_code': 'B10024W27', 'colors': [
             {'id': 3, 'name': 'BLACK'}, {'id': 4, 'name': 'NAVY'}]},

@@ -31,7 +31,7 @@ class CatalogProcessingItem extends Model
 
     public function scopeUnassignedPhotos(Builder $query): Builder
     {
-        return $query->where('kind', 'photos')->whereNotIn('state', ['applied', 'rolled_back'])
+        return $query->where('kind', 'photos')->whereNotIn('state', ['applied', 'rolled_back', 'superseded'])
             ->where(fn (Builder $q) => $q->whereNull('product_id')->orWhereNull('color_id')
                 ->orWhereIn('state', ['missing', 'review']))
             ->where(fn (Builder $q) => $q->whereNull('evidence->method')->orWhere('evidence->method', '!=', 'filename'));
@@ -39,7 +39,7 @@ class CatalogProcessingItem extends Model
 
     public function isUnassignedPhoto(): bool
     {
-        return $this->kind === 'photos' && ! in_array($this->state, ['applied', 'rolled_back'], true)
+        return $this->kind === 'photos' && ! in_array($this->state, ['applied', 'rolled_back', 'superseded'], true)
             && ($this->evidence['method'] ?? null) !== 'filename'
             && (! $this->product_id || ! $this->color_id || in_array($this->state, ['missing', 'review'], true));
     }

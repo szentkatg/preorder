@@ -346,9 +346,10 @@ class CatalogProcessor
     {
         $checker = app(CatalogImageUrlChecker::class);
         // Published photo packages survive later PDF-only batches. Latest accepted package wins per slot.
-        $photos = CatalogProcessingItem::where('kind', 'photos')->where('state', 'applied')->whereNotNull('applied')->whereIn('product_id', $productIds)
+        $photos = CatalogProcessingItem::where('kind', 'photos')->whereIn('state', ['applied', 'superseded'])->whereNotNull('applied')->whereIn('product_id', $productIds)
             ->whereHas('run', fn ($q) => $q->whereIn('status', ['ready', 'applied']))
-            ->orderByDesc('id')->get()->unique(fn ($i) => $i->product_id.':'.$i->color_id.':'.$i->proposal['ordinal']);
+            ->orderByDesc('id')->get()->unique(fn ($i) => $i->product_id.':'.$i->color_id.':'.$i->proposal['ordinal'])
+            ->filter(fn ($photo) => $photo->state === 'applied');
         $slots = [];
         $publishedRunExists = [];
         foreach ($photos as $photo) {
@@ -390,6 +391,118 @@ class CatalogProcessor
         }
     }
 
+    public function photoReassignmentVersion(CatalogProcessingItem $item, ?array $lockedImages = null): string
+    {
+        $images = $lockedImages ?? ColorImage::where('product_id', $item->product_id)->where('color_id', $item->color_id)
+            ->where('image_url', $item->applied['image_url'] ?? '')->orderBy('id')->get()
+            ->map(fn ($image) => $this->imageValues($image))->all();
+
+        return hash('sha256', json_encode([$item->state, $item->product_id, $item->color_id, $item->proposal, $item->applied, $images], JSON_THROW_ON_ERROR));
+    }
+
+    public function reassignPhoto(User $user, CatalogProcessingItem $item, array $data, string $version): CatalogProcessingItem
+    {
+        $this->authorize($user, true);
+
+        return DB::transaction(function () use ($user, $item, $data, $version) {
+            $batch = CatalogProcessingBatch::whereKey($item->run->batch_id)->lockForUpdate()->firstOrFail();
+            $run = $batch->runs()->whereKey($item->run_id)->lockForUpdate()->firstOrFail();
+            $item = $run->items()->whereKey($item->id)->lockForUpdate()->firstOrFail();
+            $this->assertContext($batch);
+            if ($item->kind !== 'photos' || $item->state !== 'applied' || ! in_array($run->status, ['ready', 'applied'], true)
+                || $batch->runs()->whereIn('status', ['queued', 'running', 'applying'])->exists()) {
+                $this->invalid('Csak alkalmazott fotó rendelhető át, ha a munkamenetben nincs futó művelet.');
+            }
+            if (! hash_equals($this->photoReassignmentVersion($item), $version)) {
+                $this->invalid('A hozzárendelés vagy a képhivatkozás közben megváltozott. Nyissa meg újra a módosítást.');
+            }
+            $values = validator(['edit' => $data], [
+                'edit.product_id' => 'required|integer|min:1', 'edit.color_id' => 'required|integer|min:1',
+                'edit.ordinal' => 'required|integer|min:0|max:999', 'edit.confirm_reassignment' => 'accepted',
+            ], ['edit.confirm_reassignment.accepted' => 'Erősítse meg az alkalmazott hozzárendelés módosítását.'])->validate()['edit'];
+            $product = $this->products($batch)->lockForUpdate()->find($values['product_id']);
+            if (! $product) {
+                throw ValidationException::withMessages(['edit.product_id' => 'A modell nem tartozik ehhez a katalógushoz.']);
+            }
+            $color = $product->colors()->find($values['color_id']);
+            if (! $color) {
+                throw ValidationException::withMessages(['edit.color_id' => 'A szín nem tartozik a választott modellhez.']);
+            }
+            $ordinal = (int) $values['ordinal'];
+            if ($item->product_id == $product->id && $item->color_id == $color->id && $ordinal === (int) $item->proposal['ordinal']) {
+                $this->invalid('Válasszon másik modellt, színt vagy képsorszámot.');
+            }
+            if (ColorImage::where('product_id', $product->id)->where('color_id', $color->id)->where('sort_order', $ordinal + 1)->lockForUpdate()->exists()
+                || $run->items()->where('kind', 'photos')->whereKeyNot($item->id)->where('product_id', $product->id)->where('color_id', $color->id)
+                    ->whereNotIn('state', ['rolled_back', 'superseded'])->where('proposal->ordinal', $ordinal)->exists()) {
+                throw ValidationException::withMessages(['edit.ordinal' => 'Ez a képpozíció már foglalt. Válasszon másik képsorszámot.']);
+            }
+            $oldUrl = $item->applied['image_url'] ?? '';
+            if (! preg_match('~^product-images/catalog-run-'.(int) $run->id.'/[A-Z0-9_]+\.jpg$~D', $oldUrl)) {
+                $this->invalid('A közzétett fotó hivatkozása nem ellenőrizhető.');
+            }
+            $source = realpath(public_path($oldUrl));
+            $publicRoot = realpath(public_path());
+            if (! $source || ! $publicRoot || ! str_starts_with($source, $publicRoot.DIRECTORY_SEPARATOR)
+                || is_link(public_path($oldUrl)) || ! is_file($source)
+                || hash_file('sha256', $source) !== ($item->applied['sha256'] ?? null)) {
+                $this->invalid('A közzétett fotó hiányzik vagy megváltozott. Az áthelyezés nem végezhető el.');
+            }
+            $linked = ColorImage::where('product_id', $item->product_id)->where('color_id', $item->color_id)
+                ->where('image_url', $oldUrl)->orderBy('id')->lockForUpdate()->get();
+            if (! hash_equals($this->photoReassignmentVersion($item, $linked->map(fn ($image) => $this->imageValues($image))->all()), $version)) {
+                $this->invalid('A képhivatkozás közben megváltozott. Nyissa meg újra a módosítást.');
+            }
+            if ($linked->count() > 1 || ($linked->first() && (int) $linked->first()->sort_order !== (int) $item->proposal['ordinal'] + 1)) {
+                $this->invalid('A régi fotó több vagy eltérő képpozícióban szerepel. Előbb ellenőrizze a képhivatkozásokat.');
+            }
+            $oldImage = $linked->first();
+            $urlItems = CatalogProcessingItem::where('kind', 'urls')->where('evidence->photo_item_id', $item->id)->lockForUpdate()->get();
+            $previous = $urlItems->where('state', 'applied')->sortByDesc('id')->first();
+            if ($oldImage && $previous) {
+                $this->assertSame($previous->applied, $this->imageValues($oldImage));
+            }
+            if ($oldImage) {
+                Gate::forUser($user)->authorize($previous?->before ? 'update' : 'delete', $oldImage);
+                Gate::forUser($user)->authorize('create', ColorImage::class);
+            }
+            $proposal = ['product_id' => $product->id, 'color_id' => $color->id, 'ordinal' => $ordinal,
+                'filename' => $this->filename($product->model_code, $color->name_hu, $ordinal)];
+            $url = 'product-images/catalog-run-'.$run->id.'/'.$proposal['filename'];
+            $this->publishFile($source, $url);
+            $evidence = $item->evidence;
+            $evidence['reassignment'] = ['previous_item_id' => $item->id, 'user_id' => $user->id, 'at' => now()->toIso8601String(),
+                'previous_image' => $oldImage ? $this->imageValues($oldImage) : null];
+            $replacement = $run->items()->create(['kind' => 'photos', 'label' => $item->label, 'product_id' => $product->id,
+                'color_id' => $color->id, 'state' => 'applied', 'before' => [], 'proposal' => $proposal,
+                'evidence' => $evidence, 'applied' => ['image_url' => $url, 'sha256' => $item->applied['sha256']]]);
+            if ($oldImage) {
+                $previous?->before ? $oldImage->update(collect($previous->before)->except('id')->all()) : $oldImage->delete();
+                $image = ColorImage::create(['product_id' => $product->id, 'color_id' => $color->id,
+                    'image_url' => $url, 'sort_order' => $ordinal + 1, 'active' => true]);
+                $audit = $batch->runs()->create(['operation' => 'urls', 'status' => 'applied', 'created_by' => $user->id,
+                    'applied_by' => $user->id, 'applied_at' => now(), 'finished_at' => now(),
+                    'settings' => [], 'summary' => ['reassignment_of' => $item->id, 'total' => 1]]);
+                $audit->items()->create(['kind' => 'urls', 'product_id' => $product->id, 'color_id' => $color->id,
+                    'label' => $proposal['filename'], 'state' => 'applied', 'before' => [],
+                    'proposal' => collect($this->imageValues($image))->except('id')->all(), 'applied' => $this->imageValues($image),
+                    'evidence' => ['photo_item_id' => $replacement->id, 'reassignment_of' => $item->id]]);
+            }
+            foreach ($urlItems as $urlItem) {
+                if ($urlItem->state !== 'rolled_back') {
+                    $urlItem->update(['state' => 'superseded', 'evidence' => array_replace($urlItem->evidence ?? [], ['reassigned_to_photo' => $replacement->id])]);
+                }
+            }
+            $item->update(['state' => 'superseded', 'evidence' => array_replace($item->evidence ?? [], ['reassigned_to_photo' => $replacement->id])]);
+            $summary = $run->summary ?? [];
+            $summary['reassignments'][] = ['previous_item_id' => $item->id, 'new_item_id' => $replacement->id, 'user_id' => $user->id, 'at' => now()->toIso8601String()];
+            $summary['total'] = $run->items()->count();
+            $run->update(['summary' => $summary]);
+
+            return $replacement;
+        });
+    }
+
     public function editItem(User $user, CatalogProcessingItem $item, array $data): void
     {
         $this->authorize($user);
@@ -397,7 +510,7 @@ class CatalogProcessor
             $run = CatalogProcessingRun::whereKey($item->run_id)->lockForUpdate()->firstOrFail();
             $this->assertReady($run);
             $item->refresh();
-            if (in_array($item->state, ['applied', 'rolled_back'], true)) {
+            if (in_array($item->state, ['applied', 'rolled_back', 'superseded'], true)) {
                 $this->invalid('Már alkalmazott javaslat nem szerkeszthető.');
             }
             $this->assertContext($run->batch);

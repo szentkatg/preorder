@@ -136,6 +136,239 @@ class CatalogProcessingTest extends TestCase
                 'preview_file' => $name, 'candidates' => [], 'note' => 'Weak suggestion']], $overrides));
     }
 
+    private function publishedPhotoScenario(bool $withUrl = true): array
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run, 0, ['state' => 'proposed']);
+        $this->apply($run, [$photo->id]);
+        $urlRun = null;
+        if ($withUrl) {
+            $urlRun = $this->processor->start($this->admin, $this->batch, 'urls');
+            $this->processor->execute($urlRun);
+            $this->apply($urlRun->fresh(), $urlRun->items()->where('state', 'proposed')->pluck('id')->all());
+        }
+        $other = $this->product->replicate();
+        $other->model_code = 'B99999W27';
+        $other->name_hu = 'ZZZ MODEL';
+        $other->save();
+        $color = Color::create(['product_id' => $other->id, 'code' => '02', 'name_hu' => 'NAVY', 'active' => true]);
+
+        return [$run->fresh(), $photo->fresh(), $other, $color, $urlRun?->fresh()];
+    }
+
+    private function reassignmentValues(Product $product, Color $color): array
+    {
+        return ['product_id' => $product->id, 'color_id' => $color->id, 'ordinal' => 0, 'confirm_reassignment' => true];
+    }
+
+    public function test_applied_photo_can_be_reassigned_with_master_urls_and_history_without_deleting_other_images(): void
+    {
+        [$run, $photo, $other, $color, $oldUrls] = $this->publishedPhotoScenario();
+        $oldPath = public_path($photo->applied['image_url']);
+        $oldHash = hash_file('sha256', $oldPath);
+        $extra = ColorImage::create(['product_id' => $this->product->id, 'color_id' => $this->color->id, 'sort_order' => 4,
+            'image_url' => 'color-images/untouched.jpg', 'active' => true]);
+        $replacement = $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color),
+            $this->processor->photoReassignmentVersion($photo));
+        $this->assertSame('superseded', $photo->fresh()->state);
+        $this->assertSame('applied', $replacement->state);
+        $this->assertSame($other->id, $replacement->product_id);
+        $this->assertSame($replacement->id, $photo->fresh()->evidence['reassigned_to_photo']);
+        $this->assertDatabaseMissing('color_images', ['product_id' => $this->product->id, 'image_url' => $photo->applied['image_url']]);
+        $this->assertDatabaseHas('color_images', ['product_id' => $other->id, 'color_id' => $color->id, 'sort_order' => 1, 'image_url' => $replacement->applied['image_url']]);
+        $this->assertSame('color-images/untouched.jpg', $extra->fresh()->image_url);
+        $this->assertSame($oldHash, hash_file('sha256', $oldPath));
+        $this->assertSame($oldHash, hash_file('sha256', public_path($replacement->applied['image_url'])));
+        $this->assertSame('superseded', $oldUrls->items()->first()->state);
+        $this->assertFalse($photo->fresh()->isUnassignedPhoto());
+        $this->assertSame(0, $run->items()->unassignedPhotos()->count());
+        $scan = $this->processor->start($this->admin, $this->batch, 'urls');
+        $this->processor->execute($scan);
+        $this->assertSame(0, $scan->items()->where('product_id', $this->product->id)->where('state', 'proposed')->count());
+        $this->assertSame('unchanged', $scan->items()->where('product_id', $other->id)->first()->state);
+    }
+
+    public function test_photo_reassignment_restores_the_original_legacy_slot_if_the_old_link_replaced_one(): void
+    {
+        $legacy = ColorImage::create(['product_id' => $this->product->id, 'color_id' => $this->color->id,
+            'image_url' => 'color-images/legacy.jpg', 'sort_order' => 1, 'active' => true]);
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $this->assertSame($photo->applied['image_url'], $legacy->fresh()->image_url);
+        $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $this->processor->photoReassignmentVersion($photo));
+        $this->assertSame('color-images/legacy.jpg', $legacy->fresh()->image_url);
+        $this->assertDatabaseCount('color_images', 2);
+    }
+
+    public function test_reassignment_of_a_photo_only_package_still_requires_the_separate_url_step_and_survives_private_cleanup(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario(false);
+        app(CatalogCleanup::class)->clean($this->admin, $run);
+        $replacement = $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $this->processor->photoReassignmentVersion($photo));
+        $this->assertDatabaseCount('color_images', 0);
+        $this->assertFileExists(public_path($replacement->applied['image_url']));
+        $this->assertSame('superseded', $photo->fresh()->state);
+    }
+
+    public function test_reassignment_is_confirmed_in_the_editor_and_rejects_stale_master_data(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->call('editItem', $photo->id)->assertSet('editingAppliedPhoto', true)->assertSee('Áthelyezés alkalmazása')
+            ->set('edit.product_id', $other->id)->set('edit.color_id', $color->id);
+        $page->call('saveItem')->assertHasErrors(['edit.confirm_reassignment']);
+        $this->assertSame('applied', $photo->fresh()->state);
+        ColorImage::where('image_url', $photo->applied['image_url'])->update(['active' => false]);
+        $page->set('edit.confirm_reassignment', true)->call('saveItem')->assertHasErrors(['catalog']);
+        $this->assertSame('applied', $photo->fresh()->state);
+        $page->call('closeEditor')->call('editItem', $photo->id)->set('edit.product_id', $other->id)->set('edit.color_id', $color->id)
+            ->set('edit.confirm_reassignment', true)->call('saveItem')->assertHasErrors(['catalog']);
+        // A later manual change must not be overwritten even after reopening the editor.
+        $this->assertDatabaseHas('color_images', ['image_url' => $photo->applied['image_url'], 'active' => false]);
+    }
+
+    public function test_applied_photo_editor_can_complete_an_explicit_reassignment(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)->call('editItem', $photo->id)
+            ->set('edit.product_id', $other->id)->set('edit.color_id', $color->id)->set('edit.confirm_reassignment', true)
+            ->call('saveItem')->assertHasNoErrors()->assertSet('isEditing', false)->assertSet('editingAppliedPhoto', false);
+        $this->assertSame('superseded', $photo->fresh()->state);
+        $this->assertDatabaseHas('color_images', ['product_id' => $other->id, 'color_id' => $color->id]);
+    }
+
+    public function test_reassignment_editor_suggests_the_first_free_target_image_slot(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        ColorImage::create(['product_id' => $other->id, 'color_id' => $color->id, 'sort_order' => 1,
+            'image_url' => 'color-images/occupied.jpg', 'active' => true]);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)->call('editItem', $photo->id)
+            ->set('edit.product_id', $other->id)->set('edit.color_id', $color->id)->assertSet('edit.ordinal', 1)
+            ->set('edit.confirm_reassignment', true)->call('saveItem')->assertHasNoErrors();
+        $this->assertDatabaseHas('color_images', ['product_id' => $other->id, 'sort_order' => 1, 'image_url' => 'color-images/occupied.jpg']);
+        $this->assertDatabaseHas('color_images', ['product_id' => $other->id, 'sort_order' => 2]);
+    }
+
+    public function test_failed_reassignment_rolls_back_old_links_and_photo_history_atomically(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $version = $this->processor->photoReassignmentVersion($photo);
+        $count = CatalogProcessingItem::count();
+        $events = ColorImage::getEventDispatcher();
+        ColorImage::setEventDispatcher(clone $events);
+        try {
+            ColorImage::creating(function () {
+                throw new \RuntimeException('Simulated image write failure');
+            });
+            $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $version);
+            $this->fail('The simulated write must fail');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Simulated image write failure', $e->getMessage());
+        } finally {
+            ColorImage::setEventDispatcher($events);
+        }
+        $this->assertSame('applied', $photo->fresh()->state);
+        $this->assertSame($count, CatalogProcessingItem::count());
+        $this->assertDatabaseHas('color_images', ['product_id' => $this->product->id, 'image_url' => $photo->applied['image_url']]);
+        $this->assertDatabaseMissing('color_images', ['product_id' => $other->id]);
+    }
+
+    public function test_reassignment_refuses_an_occupied_target_and_does_not_replace_an_unrelated_photo(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $occupied = ColorImage::create(['product_id' => $other->id, 'color_id' => $color->id, 'sort_order' => 1,
+            'image_url' => 'color-images/occupied.jpg', 'active' => true]);
+        try {
+            $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $this->processor->photoReassignmentVersion($photo));
+            $this->fail('Occupied image slot must be rejected');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('edit.ordinal', $e->errors());
+        }
+        $this->assertSame('color-images/occupied.jpg', $occupied->fresh()->image_url);
+        $this->assertSame('applied', $photo->fresh()->state);
+        $this->assertDatabaseCount('color_images', 2);
+    }
+
+    public function test_reassignment_rechecks_apply_permission_and_rejects_a_modified_published_photo(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $reviewer = User::factory()->create();
+        $role = Role::findOrCreate('photo-reassignment-reviewer', 'web');
+        $role->givePermissionTo('Process:Catalog');
+        $reviewer->assignRole($role);
+        try {
+            $this->processor->reassignPhoto($reviewer, $photo, $this->reassignmentValues($other, $color), $this->processor->photoReassignmentVersion($photo));
+            $this->fail('Review permission must not allow reassignment');
+        } catch (AuthorizationException $e) {
+            $this->assertNotNull($e);
+        }
+        File::put(public_path($photo->applied['image_url']), 'changed');
+        try {
+            $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $this->processor->photoReassignmentVersion($photo));
+            $this->fail('A modified published image must not be copied');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('catalog', $e->errors());
+        }
+        $this->assertSame('applied', $photo->fresh()->state);
+    }
+
+    public function test_photo_list_search_enter_binding_filters_color_and_target_filename_and_sorts_all_results(): void
+    {
+        $run = $this->ready('photos');
+        $z = $this->uncertainPhoto($run, 0, ['label' => 'Zulu.jpg']);
+        $a = $this->uncertainPhoto($run, 1, ['label' => 'Alpha.jpg']);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSeeHtml('wire:keydown.enter.prevent="applyFilters"')->call('sortItems', 'label')
+            ->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$a->id, $z->id])
+            ->call('sortItems', 'label')->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$z->id, $a->id])
+            ->set('search', 'black')->call('applyFilters')->assertViewHas('items', fn ($items) => $items->total() === 2)
+            ->set('search', 'black_1')->call('applyFilters')->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$a->id])
+            ->set('search', '%')->call('applyFilters')->assertViewHas('items', fn ($items) => $items->total() === 0);
+        $page->set('search', '')->set('stateFilter', 'applied')->assertViewHas('items', fn ($items) => $items->total() === 0);
+    }
+
+    public function test_reassignment_checks_catalog_scope_color_ownership_and_busy_runs(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario();
+        $version = $this->processor->photoReassignmentVersion($photo);
+        $invalid = $this->reassignmentValues($other, $this->color);
+        try {
+            $this->processor->reassignPhoto($this->admin, $photo, $invalid, $version);
+            $this->fail('A color from a different product must not be accepted');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('edit.color_id', $e->errors());
+        }
+        $other->update(['season_id' => Season::create(['code' => 'S28', 'name' => 'Other'])->id]);
+        try {
+            $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $version);
+            $this->fail('An out-of-scope model must not be accepted');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('edit.product_id', $e->errors());
+        }
+        $run->update(['status' => 'applying']);
+        try {
+            $this->processor->reassignPhoto($this->admin, $photo, $this->reassignmentValues($other, $color), $version);
+            $this->fail('A running operation must block reassignment');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('catalog', $e->errors());
+        }
+        $this->assertSame('applied', $photo->fresh()->state);
+        $this->assertDatabaseCount('color_images', 1);
+    }
+
+    public function test_photo_list_sorting_uses_model_and_color_values_not_the_photo_ids_and_rejects_unknown_sort_keys(): void
+    {
+        [$run, $photo, $other, $color] = $this->publishedPhotoScenario(false);
+        $second = $this->uncertainPhoto($run, 1, ['product_id' => $other->id, 'color_id' => $color->id]);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->set('sortBy', 'model_code')->set('sortDirection', 'desc')
+            ->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$second->id, $photo->id])
+            ->set('sortBy', 'model_name')->set('sortDirection', 'asc')
+            ->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$photo->id, $second->id])
+            ->set('sortBy', 'color_name')->set('sortDirection', 'desc')
+            ->assertViewHas('items', fn ($items) => $items->pluck('id')->all() === [$second->id, $photo->id]);
+        $page->set('sortBy', 'untrusted SQL')->assertSet('sortBy', 'id')->set('sortDirection', 'invalid')->assertSet('sortDirection', 'asc');
+    }
+
     public function test_photo_list_search_pagination_and_selection_use_the_same_fragment_filter(): void
     {
         $run = $this->ready('photos');

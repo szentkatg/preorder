@@ -5,12 +5,16 @@ namespace App\Filament\Pages;
 use App\Models\Catalog;
 use App\Models\CatalogProcessingBatch;
 use App\Models\CatalogProcessingRun;
+use App\Models\Color;
+use App\Models\ColorImage;
+use App\Models\Product;
 use App\Services\Catalogs\CatalogCleanup;
 use App\Services\Catalogs\CatalogFiles;
 use App\Services\Catalogs\CatalogProcessor;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\WithPagination;
@@ -41,6 +45,16 @@ class CatalogProcessing extends Page
     public string $search = '';
 
     public int $perPage = 50;
+
+    public string $sortBy = 'id';
+
+    public string $sortDirection = 'asc';
+
+    #[Locked]
+    public bool $editingAppliedPhoto = false;
+
+    #[Locked]
+    public ?string $editingVersion = null;
 
     #[Locked]
     public ?int $photoProductId = null;
@@ -133,6 +147,58 @@ class CatalogProcessing extends Page
         $this->resetPage('photoPage');
     }
 
+    public static function sortOptions(): array
+    {
+        return ['id' => 'Eredeti sorrend', 'label' => 'Forrásfájlnév / megnevezés',
+            'model_code' => 'Modellkód', 'model_name' => 'Modellnév', 'color_name' => 'Szín', 'state' => 'Állapot'];
+    }
+
+    public function applyFilters(): void
+    {
+        $this->updatedSearch();
+    }
+
+    public function applyPhotoFilters(): void
+    {
+        $this->updatedPhotoSearch();
+    }
+
+    public function updatedSortBy(): void
+    {
+        if (! array_key_exists($this->sortBy, static::sortOptions())) {
+            $this->sortBy = 'id';
+        }
+        $this->resetPage();
+    }
+
+    public function updatedSortDirection(): void
+    {
+        $this->sortDirection = $this->sortDirection === 'desc' ? 'desc' : 'asc';
+        $this->resetPage();
+    }
+
+    public function sortItems(string $column): void
+    {
+        abort_unless(array_key_exists($column, static::sortOptions()), 422);
+        $this->sortDirection = $this->sortBy === $column && $this->sortDirection === 'asc' ? 'desc' : 'asc';
+        $this->sortBy = $column;
+        $this->resetPage();
+    }
+
+    private function orderedItems($query)
+    {
+        $direction = $this->sortDirection === 'desc' ? 'desc' : 'asc';
+        $column = array_key_exists($this->sortBy, static::sortOptions()) ? $this->sortBy : 'id';
+        $expression = match ($column) {
+            'model_code' => Product::select('model_code')->whereColumn('products.id', 'catalog_processing_items.product_id')->limit(1),
+            'model_name' => Product::select('name_hu')->whereColumn('products.id', 'catalog_processing_items.product_id')->limit(1),
+            'color_name' => Color::select('name_hu')->whereColumn('colors.id', 'catalog_processing_items.color_id')->limit(1),
+            default => 'catalog_processing_items.'.$column,
+        };
+
+        return $query->orderBy($expression, $direction)->orderBy('catalog_processing_items.id');
+    }
+
     private function filterProducts($query, string $search)
     {
         $search = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($search)));
@@ -148,7 +214,11 @@ class CatalogProcessing extends Page
         $search = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($this->search)));
         if ($search !== '') {
             $ids = $this->filterProducts(app(CatalogProcessor::class)->products($run->batch), $this->search)->select('id');
-            $query->where(fn ($q) => $q->whereRaw("LOWER(label) LIKE ? ESCAPE '!'", ['%'.$search.'%'])->orWhereIn('product_id', $ids));
+            $filename = DB::connection()->getQueryGrammar()->wrap('proposal->filename');
+            $query->where(fn ($q) => $q->whereRaw("LOWER(label) LIKE ? ESCAPE '!'", ['%'.$search.'%'])
+                ->orWhereRaw("LOWER({$filename}) LIKE ? ESCAPE '!'", ['%'.$search.'%'])->orWhereIn('product_id', $ids)
+                ->orWhereHas('color', fn ($colors) => $colors->whereRaw("LOWER(name_hu) LIKE ? ESCAPE '!'", ['%'.$search.'%'])
+                    ->orWhereRaw("LOWER(code) LIKE ? ESCAPE '!'", ['%'.$search.'%'])));
         }
 
         return $query;
@@ -221,12 +291,18 @@ class CatalogProcessing extends Page
     public function editItem(int $id): void
     {
         $run = $this->run();
-        abort_unless($this->reviewable($run), 409);
         $item = $run->items()->findOrFail($id);
-        abort_unless(in_array($item->kind, ['photos', 'metadata'], true) && ! in_array($item->state, ['applied', 'rolled_back'], true), 422);
+        $applied = $item->kind === 'photos' && $item->state === 'applied';
+        abort_unless($applied ? in_array($run->status, ['ready', 'applied'], true) : $this->reviewable($run), 409);
+        abort_unless(in_array($item->kind, ['photos', 'metadata'], true) && ($applied || ! in_array($item->state, ['applied', 'rolled_back', 'superseded'], true)), 422);
+        if ($applied) {
+            app(CatalogProcessor::class)->authorize(auth('web')->user(), true);
+        }
         $this->resetValidation();
         $this->editingId = $id;
         $this->edit = $item->proposal;
+        $this->editingAppliedPhoto = $applied;
+        $this->editingVersion = $applied ? app(CatalogProcessor::class)->photoReassignmentVersion($item) : null;
         $this->isEditing = true;
         $this->dispatch('open-modal', id: 'catalog-proposal-edit');
     }
@@ -234,12 +310,19 @@ class CatalogProcessing extends Page
     public function saveItem(): void
     {
         $item = $this->run()->items()->findOrFail($this->editingId);
-        app(CatalogProcessor::class)->editItem(auth('web')->user(), $item, $this->edit);
+        if ($this->editingAppliedPhoto) {
+            app(CatalogProcessor::class)->reassignPhoto(auth('web')->user(), $item, $this->edit, $this->editingVersion ?? '');
+            $this->selected = [];
+        } else {
+            app(CatalogProcessor::class)->editItem(auth('web')->user(), $item, $this->edit);
+        }
         $this->resetValidation();
         $this->isEditing = false;
         $this->editingId = null;
         $this->dispatch('close-modal', id: 'catalog-proposal-edit');
-        Notification::make()->success()->title('Javaslat mentve – a törzs még nem változott')->send();
+        Notification::make()->success()->title($this->editingAppliedPhoto ? 'Alkalmazott fotó hozzárendelése módosítva' : 'Javaslat mentve – a törzs még nem változott')->send();
+        $this->editingAppliedPhoto = false;
+        $this->editingVersion = null;
     }
 
     public function updatedEditProductId(): void
@@ -249,10 +332,42 @@ class CatalogProcessing extends Page
         $this->resetValidation(['edit.product_id', 'edit.color_id']);
     }
 
+    public function updatedEditColorId(): void
+    {
+        if (! $this->editingAppliedPhoto || ! $this->editingId) {
+            return;
+        }
+        $run = $this->run();
+        $item = $run->items()->findOrFail($this->editingId);
+        $productId = (int) ($this->edit['product_id'] ?? 0);
+        $colorId = (int) ($this->edit['color_id'] ?? 0);
+        $product = app(CatalogProcessor::class)->products($run->batch)->find($productId);
+        if (! $product || ! $product->colors()->whereKey($colorId)->exists()) {
+            return;
+        }
+        if ($productId === (int) $item->product_id && $colorId === (int) $item->color_id) {
+            $this->edit['ordinal'] = (int) $item->proposal['ordinal'];
+
+            return;
+        }
+        $used = ColorImage::where('product_id', $productId)->where('color_id', $colorId)->pluck('sort_order')
+            ->map(fn ($value) => (int) $value - 1)->all();
+        $used = array_merge($used, $run->items()->where('kind', 'photos')->whereKeyNot($item->id)
+            ->where('product_id', $productId)->where('color_id', $colorId)->whereNotIn('state', ['rolled_back', 'superseded'])
+            ->get()->pluck('proposal.ordinal')->map(fn ($value) => (int) $value)->all());
+        $ordinal = 0;
+        while (in_array($ordinal, $used, true) && $ordinal < 1000) {
+            $ordinal++;
+        }
+        $this->edit['ordinal'] = $ordinal;
+    }
+
     public function closeEditor(): void
     {
         $this->isEditing = false;
         $this->editingId = null;
+        $this->editingAppliedPhoto = false;
+        $this->editingVersion = null;
         $this->dispatch('close-modal', id: 'catalog-proposal-edit');
     }
 
@@ -394,7 +509,7 @@ class CatalogProcessing extends Page
         $runs = $batch?->runs()->latest('id')->get() ?? collect();
         $run = $this->runId ? $this->run() : null;
         $perPage = in_array($this->perPage, [25, 50, 100], true) ? $this->perPage : 50;
-        $items = $run ? $this->filteredItems($run)->with(['product', 'color'])->orderBy('id')->paginate($perPage) : null;
+        $items = $run ? $this->orderedItems($this->filteredItems($run)->with(['product', 'color']))->paginate($perPage) : null;
         $backgroundItems = $run?->items()->where('kind', 'model_background')->orderBy('id')->paginate(50, ['*'], 'backgroundPage');
         $products = $this->isEditing && $batch ? app(CatalogProcessor::class)->products($batch)->with('colors')->orderBy('model_code')->get() : collect();
         $validation = $batch?->runs()->where('operation', 'validation')->latest('id')->first();
@@ -424,6 +539,6 @@ class CatalogProcessing extends Page
         return ['queued' => 'Feldolgozásra vár', 'running' => 'Feldolgozás folyamatban', 'ready' => 'Előnézet kész',
             'applying' => 'Alkalmazás folyamatban', 'applied' => 'Alkalmazva', 'failed' => 'Hiba', 'rolled_back' => 'Visszavonva',
             'proposed' => 'Javaslat', 'review' => 'Ellenőrizendő', 'missing' => 'Nincs biztos találat',
-            'unchanged' => 'Változatlan', 'blocked' => 'Ütközés / hibás cél', 'diagnostic' => 'Csak ellenőrzés'][$state] ?? $state;
+            'unchanged' => 'Változatlan', 'blocked' => 'Ütközés / hibás cél', 'diagnostic' => 'Csak ellenőrzés', 'superseded' => 'Új hozzárendeléssel felváltva'][$state] ?? $state;
     }
 }
