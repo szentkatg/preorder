@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Orders\OrderReferenceNumbers;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 
@@ -11,6 +12,11 @@ class Order extends Model
 
     protected static function booted(): void
     {
+        static::saving(function (Order $order): void {
+            if ($order->isDirty('reference_number') && mb_strlen((string) $order->reference_number) > OrderReferenceNumbers::MAX_LENGTH) {
+                throw ValidationException::withMessages(['reference_number' => __('partner.reference_number_max')]);
+            }
+        });
         static::updating(function (Order $order): void {
             if ($order->getOriginal('status') === self::STATUS_LOADED && $order->isDirty('status') && $order->status !== self::STATUS_LOADED) {
                 throw ValidationException::withMessages(['status' => __('partner.loaded_order_locked')]);

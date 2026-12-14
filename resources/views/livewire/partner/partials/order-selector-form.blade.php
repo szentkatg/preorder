@@ -147,7 +147,7 @@
                     <input
                         type="text"
                         wire:model.live.debounce.300ms="referenceNumber"
-                        maxlength="100"
+                        maxlength="12"
                         class="w-full rounded border-gray-300 bg-yellow-100"
                         placeholder="{{ __('partner.reference_number_placeholder') }}"
                     >

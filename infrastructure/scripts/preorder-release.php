@@ -54,7 +54,7 @@ function syncRun(array $command, string $name, string $root, string $audit): str
 
     return trim(file_get_contents($out));
 }
-function syncFingerprint(PDO $db, string $table, ?array $ids = null, ?array $columns = null): array
+function syncFingerprint(PDO $db, string $table, ?array $ids = null, ?array $columns = null, array $referenceChanges = []): array
 {
     $quote = static fn ($v) => '`'.str_replace('`', '``', $v).'`';
     $keys = $db->query('SHOW KEYS FROM '.$quote($table).' WHERE Key_name=\'PRIMARY\'')->fetchAll(PDO::FETCH_ASSOC);
@@ -68,7 +68,14 @@ function syncFingerprint(PDO $db, string $table, ?array $ids = null, ?array $col
     $statement = $db->query($sql);
     $hash = hash_init('sha256');
     $count = 0;
+    syncGuard($referenceChanges === [] || $table === 'orders', 'Reference transformation is only valid for orders');
+    $referenceIndex = array_search('reference_number', $columns, true);
+    $idIndex = array_search('id', $columns, true);
+    syncGuard($referenceChanges === [] || ($referenceIndex !== false && $idIndex !== false), 'Missing order identity/reference columns');
     while ($row = $statement->fetch(PDO::FETCH_NUM)) {
+        if ($referenceChanges !== [] && isset($referenceChanges[$row[$idIndex]])) {
+            $row[$referenceIndex] = $referenceChanges[$row[$idIndex]];
+        }
         hash_update($hash, json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)."\n");
         $count++;
     }
@@ -255,6 +262,98 @@ function preorderErpApiInitialSettingsValidate(array $rows): void
         && $row['endpoint_url'] === null && $row['authorization_header'] === null && $row['updated_by'] === null, 'ERP API must start disabled without credentials');
 }
 
+function preorderReferencesMigrationPath(): string
+{
+    return 'database/migrations/2026_12_14_100000_limit_order_references_and_assign_partner_numbers.php';
+}
+
+function preorderReferencesSourceValidate(string $migration, string $service): void
+{
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $migration)) === '58e36affa5f33f44303b371686b91599c73d09148af150740936de325099f067', 'Reviewed reference migration changed');
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $service)) === '731c9ec086aed804a060d525c0edb45a41c4aeded9244b2b0faca18aa62d4a20', 'Reviewed reference allocation service changed');
+}
+
+/** Independent, read-only plan from the frozen baseline, before new application code is loaded. */
+function preorderReferencesPlan(array $orders): array
+{
+    usort($orders, static fn ($a, $b) => (int) $a['id'] <=> (int) $b['id']);
+    $counters = [];
+    foreach ($orders as $order) {
+        if (preg_match('/^PR([A-Z0-9]{7})([0-9]{3})$/Di', (string) $order['reference_number'], $match)) {
+            $prefix = strtoupper($match[1]);
+            $counters[$prefix] = max($counters[$prefix] ?? 0, (int) $match[2]);
+        }
+    }
+    $changes = [];
+    foreach ($orders as $order) {
+        $old = (string) $order['reference_number'];
+        if (! preg_match('/^LEGACY-[0-9]+$/Di', trim($old)) && mb_strlen($old) <= 12) {
+            continue;
+        }
+        $prefix = mb_strtoupper(trim((string) $order['erp_partner_code']));
+        if (preg_match('/^P([0-9]{1,6})$/D', $prefix, $match)) {
+            $prefix = 'P'.str_pad($match[1], 6, '0', STR_PAD_LEFT);
+        }
+        $prefix = mb_substr($prefix, 0, 7);
+        syncGuard((bool) preg_match('/^[A-Z0-9]{1,7}$/D', $prefix), 'Invalid partner code for reference allocation');
+        $prefix = str_pad($prefix, 7, '0', STR_PAD_LEFT);
+        $number = ($counters[$prefix] ?? 0) + 1;
+        syncGuard($number <= 999, 'Reference serial capacity exhausted: '.$prefix);
+        $changes[] = ['order_id' => (int) $order['id'], 'partner_id' => (int) $order['partner_id'],
+            'old_reference' => $old, 'new_reference' => 'PR'.$prefix.str_pad((string) $number, 3, '0', STR_PAD_LEFT)];
+        $counters[$prefix] = $number;
+    }
+    ksort($counters);
+
+    return ['changes' => $changes, 'counters' => $counters];
+}
+
+function preorderReferencesBaseline(PDO $db): array
+{
+    $tables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    foreach (['order_reference_counters', 'order_reference_changes'] as $table) {
+        syncGuard(! in_array($table, $tables, true), 'Reference table already exists; review baseline');
+    }
+    if (in_array('erp_order_api_attempts', $tables, true)) {
+        syncGuard((int) $db->query("SELECT COUNT(*) FROM erp_order_api_attempts WHERE status='sending'")->fetchColumn() === 0, 'Wait for ERP API sends to finish before changing references');
+    }
+
+    return preorderReferencesPlan($db->query('SELECT o.id, o.partner_id, o.reference_number, p.erp_partner_code FROM orders o LEFT JOIN partners p ON p.id=o.partner_id ORDER BY o.id')->fetchAll(PDO::FETCH_ASSOC));
+}
+
+function preorderReferencesAddedRows(string $table, array $rows, array $existingIds, int $batch): void
+{
+    syncGuard(in_array($table, ['permissions', 'migrations'], true), 'Unsupported reference migration table');
+    $added = array_values(array_filter($rows, static fn ($row) => ! in_array((string) $row['id'], array_map('strval', $existingIds), true)));
+    syncGuard($table === 'permissions' ? $added === [] : count($added) === 1
+        && $added[0]['migration'] === basename(preorderReferencesMigrationPath(), '.php') && (int) $added[0]['batch'] === $batch, 'Unexpected reference migration additions');
+}
+
+function preorderReferencesRowsValidate(array $plan, array $changes, array $counters): void
+{
+    $changes = array_map(static fn ($row) => ['order_id' => (int) $row['order_id'], 'partner_id' => (int) $row['partner_id'],
+        'old_reference' => $row['old_reference'], 'new_reference' => $row['new_reference']], $changes);
+    usort($changes, static fn ($a, $b) => $a['order_id'] <=> $b['order_id']);
+    $actualCounters = [];
+    foreach ($counters as $row) {
+        syncGuard(! isset($actualCounters[$row['prefix']]), 'Duplicate reference counter');
+        $actualCounters[$row['prefix']] = (int) $row['last_number'];
+    }
+    ksort($actualCounters);
+    $expectedCounters = $plan['counters'];
+    ksort($expectedCounters);
+    syncGuard($changes === $plan['changes'] && $actualCounters === $expectedCounters, 'Reference mapping or counters differ from frozen plan');
+}
+
+function preorderReferencesSchemaVerify(PDO $db): void
+{
+    $type = strtolower((string) $db->query("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='orders' AND COLUMN_NAME='reference_number'")->fetchColumn());
+    syncGuard($type === 'varchar(12)', 'Order reference column must be VARCHAR(12)');
+    $db->query('SELECT order_id, partner_id, old_reference, new_reference FROM order_reference_changes LIMIT 0')->closeCursor();
+    $db->query('SELECT prefix, last_number FROM order_reference_counters LIMIT 0')->closeCursor();
+    syncGuard((int) $db->query('SELECT COUNT(*) FROM orders WHERE CHAR_LENGTH(reference_number)>12')->fetchColumn() === 0, 'An overlong reference remains');
+}
+
 function preorderCatalogGuardsMigrationPath(): string
 {
     return 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php';
@@ -341,9 +440,9 @@ function preorderCatalogGuardsProbe(PDO $db): void
     }
 }
 
-function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false): void
+function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false, bool $prepareReferences = false): void
 {
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi <= 1, 'Only one schema preparation is supported');
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences <= 1, 'Only one schema preparation is supported');
     foreach ($paths as $path) {
         syncGuard(is_string($path) && $path !== '' && ! str_contains($path, "\n"), 'Invalid changed path');
         if ($prepareOrderStatusAudit && $path === preorderAuditMigrationPath()) {
@@ -359,6 +458,9 @@ function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit =
             continue;
         }
         if ($prepareErpApi && $path === preorderErpApiMigrationPath()) {
+            continue;
+        }
+        if ($prepareReferences && $path === preorderReferencesMigrationPath()) {
             continue;
         }
         syncGuard(! preg_match('~^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)~', $path),
@@ -386,7 +488,8 @@ try {
     $prepareColumnPresets = '__PREPARE_ADMIN_COLUMN_PRESETS__' === '1';
     $prepareCatalogGuards = '__PREPARE_CATALOG_DELETION_GUARDS__' === '1';
     $prepareErpApi = '__PREPARE_ERP_ORDER_API__' === '1';
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi <= 1, 'Only one schema preparation is supported');
+    $prepareReferences = '__PREPARE_ORDER_REFERENCE_NUMBERS__' === '1';
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences <= 1, 'Only one schema preparation is supported');
     $spec = preorderReleaseTarget($target);
     $nas = $target === 'Nas';
     $root = $spec['root'];
@@ -429,6 +532,7 @@ try {
     syncGuard($nas ? $dirty === [] : array_diff($dirty, ['M public/.htaccess', 'M public/error_log']) === [], 'Tracked remote modifications must be reviewed');
     $files = array_map(static fn ($path) => basename($path, '.php'), glob($root.'/database/migrations/*.php'));
     $applied = $db->query('SELECT migration FROM migrations')->fetchAll(PDO::FETCH_COLUMN);
+    $referencePlan = $prepareReferences && ! in_array(basename(preorderReferencesMigrationPath(), '.php'), $applied, true) ? preorderReferencesBaseline($db) : null;
     if ($prepareCatalogGuards && ! in_array(basename(preorderCatalogGuardsMigrationPath(), '.php'), $applied, true)) {
         preorderCatalogGuardsPreflight($db);
     }
@@ -458,6 +562,7 @@ try {
         $catalogCapabilities['venv_ensurepip'] = $python !== '' && syncRead([$python, '-c', 'import importlib.util; print(importlib.util.find_spec("ensurepip") is not None)'], $root) === 'True';
         $resume = is_file($audit.'/before.json') ? json_decode(file_get_contents($audit.'/before.json'), true, flags: JSON_THROW_ON_ERROR) : null;
         echo json_encode(['status' => 'checked', 'environment' => $target, 'head' => $head, 'database' => $database,
+            'order_reference_changes_planned' => $referencePlan === null ? null : count($referencePlan['changes']),
             'catalog_active_runs' => in_array('catalog_processing_runs', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true)
                 ? (int) $db->query("SELECT COUNT(*) FROM catalog_processing_runs WHERE status IN ('queued','running','applying')")->fetchColumn() : 0,
             'maintenance' => $app->isDownForMaintenance(), 'pending_migrations' => $pending, 'dump_available' => is_executable('/usr/bin/mariadb-dump'),
@@ -490,6 +595,10 @@ try {
             syncGuard($setting !== false, 'ERP API setting missing');
             syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name IN ('View:ErpOrderApiSettings','Update:ErpOrderApiSettings') AND guard_name='web'")->fetchColumn() === 2, 'ERP API permissions missing');
             $checks[] = ['erp_api_schema_and_permissions' => true, 'erp_api_enabled' => (bool) $setting['is_enabled']];
+        }
+        if ($prepareReferences) {
+            preorderReferencesSchemaVerify($db);
+            $checks[] = ['order_reference_schema' => true];
         }
         if ($prepareCatalog || is_file($root.'/config/catalog-processing.php')) {
             catalogRuntimeCheck($root);
@@ -547,7 +656,7 @@ try {
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
-        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi);
+        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences);
         $prepareAudit = $prepareOrderStatusAudit && in_array(preorderAuditMigrationPath(), $changes, true);
         $migrationPreparation = null;
         if ($prepareAudit) {
@@ -596,6 +705,12 @@ try {
             syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name IN ('View:ErpOrderApiSettings','Update:ErpOrderApiSettings') AND guard_name='web'")->fetchColumn() === 0, 'ERP API permissions already exist; review baseline');
             $migrationPreparation = ['kind' => 'erp-order-api'];
         }
+        if ($prepareReferences && in_array(preorderReferencesMigrationPath(), $changes, true)) {
+            syncGuard($migrationPreparation === null && $referencePlan !== null, 'Reference migration baseline invalid');
+            preorderReferencesSourceValidate(syncRead(['git', 'show', $expected.':'.preorderReferencesMigrationPath()], $root)."\n",
+                syncRead(['git', 'show', $expected.':app/Services/Orders/OrderReferenceNumbers.php'], $root)."\n");
+            $migrationPreparation = ['kind' => 'order-reference-numbers'];
+        }
         if (! is_dir($auditRoot)) {
             syncGuard(mkdir($auditRoot, 0700, true), 'Cannot create private audit root');
         }
@@ -607,6 +722,9 @@ try {
                 $migrationPreparation[$table] = $db->query('SELECT id FROM `'.$table.'` ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
             }
             $migrationPreparation['batch'] = (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1;
+            if (($migrationPreparation['kind'] ?? '') === 'order-reference-numbers') {
+                $migrationPreparation['reference_plan'] = preorderReferencesBaseline($db);
+            }
         }
         $volatile = ['cache', 'cache_locks', 'sessions', 'jobs', 'job_batches', 'failed_jobs', 'password_reset_tokens', 'imports', 'exports', 'failed_import_rows'];
         $fingerprints = [];
@@ -614,6 +732,11 @@ try {
             if (! in_array($table, $volatile, true)) {
                 $fingerprints[$table] = syncFingerprint($db, $table);
             }
+        }
+        if (($migrationPreparation['kind'] ?? '') === 'order-reference-numbers') {
+            $migrationPreparation['orders_before'] = $fingerprints['orders'];
+            $replacements = array_column($migrationPreparation['reference_plan']['changes'], 'new_reference', 'order_id');
+            $fingerprints['orders'] = syncFingerprint($db, 'orders', null, null, $replacements);
         }
         $views = [];
         $invalidViews = [];
@@ -647,22 +770,37 @@ try {
     $columnPresetsMigration = ($migrationPreparation['kind'] ?? null) === 'column-presets';
     $catalogGuardsMigration = ($migrationPreparation['kind'] ?? null) === 'catalog-guards';
     $erpApiMigration = ($migrationPreparation['kind'] ?? null) === 'erp-order-api';
+    $referencesMigration = ($migrationPreparation['kind'] ?? null) === 'order-reference-numbers';
     $preparedMigrationPath = $erpApiMigration ? preorderErpApiMigrationPath() : ($catalogGuardsMigration ? preorderCatalogGuardsMigrationPath() : ($catalogMigration ? preorderCatalogMigrationPath() : ($columnPresetsMigration ? preorderColumnPresetsMigrationPath() : preorderAuditMigrationPath())));
     $validatePreparedMigration = $erpApiMigration ? 'preorderErpApiMigrationValidate' : ($catalogGuardsMigration ? 'preorderCatalogGuardsMigrationValidate' : ($catalogMigration ? 'preorderCatalogMigrationValidate' : ($columnPresetsMigration ? 'preorderColumnPresetsMigrationValidate' : 'preorderAuditMigrationValidate')));
     $validatePreparedRows = $erpApiMigration ? 'preorderErpApiAddedRows' : ($catalogGuardsMigration ? 'preorderCatalogGuardsAddedRows' : ($catalogMigration ? 'preorderCatalogAddedRows' : ($columnPresetsMigration ? 'preorderColumnPresetsAddedRows' : 'preorderAuditAddedRows')));
-    syncGuard($migrationPreparation === null || ($erpApiMigration ? $prepareErpApi : ($catalogGuardsMigration ? $prepareCatalogGuards : ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit)))), 'This release requires its explicit schema preparation option');
+    if ($referencesMigration) {
+        $preparedMigrationPath = preorderReferencesMigrationPath();
+        $validatePreparedRows = 'preorderReferencesAddedRows';
+    }
+    syncGuard($migrationPreparation === null || ($referencesMigration ? $prepareReferences : ($erpApiMigration ? $prepareErpApi : ($catalogGuardsMigration ? $prepareCatalogGuards : ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit))))), 'This release requires its explicit schema preparation option');
     if ($mode === 'deploy') {
         syncGuard($head === $baseline && $app->isDownForMaintenance(), 'Server changed after backup');
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Fetched target changed');
-        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi);
+        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences);
         if ($migrationPreparation !== null) {
-            $validatePreparedMigration(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n");
+            if ($referencesMigration) {
+                preorderReferencesSourceValidate(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n",
+                    syncRead(['git', 'show', $expected.':app/Services/Orders/OrderReferenceNumbers.php'], $root)."\n");
+            } else {
+                $validatePreparedMigration(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n");
+            }
         }
         syncRun(['git', 'merge', '--ff-only', $expected], 'fast-forward', $root, $audit);
         syncRun([$php, 'artisan', 'optimize:clear', '--no-interaction'], 'optimize-clear', $root, $audit);
         if ($migrationPreparation !== null) {
             $migrationPath = $preparedMigrationPath;
-            $validatePreparedMigration(file_get_contents($root.'/'.$migrationPath));
+            if ($referencesMigration) {
+                preorderReferencesSourceValidate(file_get_contents($root.'/'.$migrationPath), file_get_contents($root.'/app/Services/Orders/OrderReferenceNumbers.php'));
+                syncGuard(app(\App\Services\Orders\OrderReferenceNumbers::class)->conversionPlan() == $migrationPreparation['reference_plan'], 'Application reference plan differs from frozen baseline');
+            } else {
+                $validatePreparedMigration(file_get_contents($root.'/'.$migrationPath));
+            }
             syncRun([$php, 'artisan', 'migrate', '--path='.$migrationPath, '--force', '--no-interaction'], 'reviewed-migration', $root, $audit);
         }
         if (array_key_exists('filament:optimize-clear', Artisan::all())) {
@@ -696,18 +834,26 @@ try {
             $rows = $db->query('SELECT * FROM `'.$table.'` ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
             $validatePreparedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
         }
-        $addedTables = $erpApiMigration ? ['erp_order_api_settings', 'erp_order_api_attempts'] : ($catalogGuardsMigration ? [] : ($catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs'])));
+        $addedTables = $referencesMigration ? ['order_reference_counters', 'order_reference_changes'] : ($erpApiMigration ? ['erp_order_api_settings', 'erp_order_api_attempts'] : ($catalogGuardsMigration ? [] : ($catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs']))));
         $expectedTables = [...$before['tables'], ...$addedTables];
         $actualTables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
         sort($expectedTables);
         sort($actualTables);
         syncGuard($expectedTables === $actualTables, 'Unexpected schema');
         foreach ($addedTables as $table) {
-            if ($erpApiMigration && $table === 'erp_order_api_settings') {
+            if ($referencesMigration) {
+                continue; // Populated rows are checked exactly against the frozen plan below.
+            } elseif ($erpApiMigration && $table === 'erp_order_api_settings') {
                 preorderErpApiInitialSettingsValidate($db->query('SELECT id, is_enabled, endpoint_url, authorization_header, revision, updated_by FROM erp_order_api_settings')->fetchAll(PDO::FETCH_ASSOC));
             } else {
                 syncGuard((int) $db->query('SELECT COUNT(*) FROM `'.$table.'`')->fetchColumn() === 0, 'Unexpected initial migration data');
             }
+        }
+        if ($referencesMigration) {
+            preorderReferencesRowsValidate($migrationPreparation['reference_plan'],
+                $db->query('SELECT * FROM order_reference_changes ORDER BY order_id')->fetchAll(PDO::FETCH_ASSOC),
+                $db->query('SELECT * FROM order_reference_counters ORDER BY prefix')->fetchAll(PDO::FETCH_ASSOC));
+            preorderReferencesSchemaVerify($db);
         }
     }
     if ($prepareCatalogGuards) {
@@ -731,7 +877,9 @@ try {
     }
     syncRun([$php, 'artisan', 'up', '--no-interaction'], 'maintenance-up-'.bin2hex(random_bytes(3)), $root, $audit);
     echo json_encode(['status' => 'verified_live', 'environment' => $target, 'head' => $head,
-        'business_tables_unchanged' => count($before['fingerprints']), 'backup' => $audit.'/database-before.sql.gz'], JSON_THROW_ON_ERROR).PHP_EOL;
+        'business_tables_unchanged' => count($before['fingerprints']) - (int) $referencesMigration,
+        'order_references_changed' => $referencesMigration ? count($migrationPreparation['reference_plan']['changes']) : 0,
+        'backup' => $audit.'/database-before.sql.gz'], JSON_THROW_ON_ERROR).PHP_EOL;
 } catch (Throwable $error) {
     if ($releaseOwnsMaintenance && isset($root, $baseline)) {
         try {

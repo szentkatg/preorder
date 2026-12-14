@@ -223,6 +223,90 @@ class PreorderDeploymentSafetyTest extends TestCase
         preorderReleaseCheckPaths([$path]);
     }
 
+    public function test_reference_preparation_pins_both_migration_and_service(): void
+    {
+        $root = dirname(__DIR__, 2);
+        preorderReferencesSourceValidate(file_get_contents($root.'/'.preorderReferencesMigrationPath()),
+            file_get_contents($root.'/app/Services/Orders/OrderReferenceNumbers.php'));
+        preorderReleaseCheckPaths([preorderReferencesMigrationPath()], prepareReferences: true);
+        $this->expectException(DomainException::class);
+        preorderReferencesSourceValidate(file_get_contents($root.'/'.preorderReferencesMigrationPath()),
+            file_get_contents($root.'/app/Services/Orders/OrderReferenceNumbers.php')."\n");
+    }
+
+    public function test_reference_preparation_is_isolated_and_not_a_generic_migration_bypass(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([preorderErpApiMigrationPath()], prepareReferences: true);
+    }
+
+    public function test_reference_preparation_cannot_be_combined_with_another_preparation(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([], prepareErpApi: true, prepareReferences: true);
+    }
+
+    public function test_reference_plan_reserves_existing_numbers_and_shares_truncated_prefixes(): void
+    {
+        $plan = preorderReferencesPlan([
+            ['id' => 3, 'partner_id' => 2, 'reference_number' => 'Long reference beyond 12', 'erp_partner_code' => 'P000035X'],
+            ['id' => 1, 'partner_id' => 1, 'reference_number' => 'PRP000035007', 'erp_partner_code' => 'P000035'],
+            ['id' => 2, 'partner_id' => 1, 'reference_number' => 'LEGACY-2', 'erp_partner_code' => 'P000035'],
+            ['id' => 4, 'partner_id' => 1, 'reference_number' => 'KEEP-ME', 'erp_partner_code' => 'P000035'],
+        ]);
+        self::assertSame(['PRP000035008', 'PRP000035009'], array_column($plan['changes'], 'new_reference'));
+        self::assertSame(['P000035' => 9], $plan['counters']);
+        preorderReferencesRowsValidate($plan, $plan['changes'], [['prefix' => 'P000035', 'last_number' => 9]]);
+        $this->expectException(DomainException::class);
+        preorderReferencesRowsValidate($plan, $plan['changes'], [['prefix' => 'P000035', 'last_number' => 8]]);
+    }
+
+    public function test_reference_capacity_failure_is_read_only(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReferencesPlan([
+            ['id' => 1, 'partner_id' => 1, 'reference_number' => 'PRP000035999', 'erp_partner_code' => 'P000035'],
+            ['id' => 2, 'partner_id' => 1, 'reference_number' => 'LEGACY-2', 'erp_partner_code' => 'P000035'],
+        ]);
+    }
+
+    public function test_reference_preparation_adds_no_permissions_and_only_its_exact_migration(): void
+    {
+        preorderReferencesAddedRows('permissions', [['id' => 1]], [1], 42);
+        preorderReferencesAddedRows('migrations', [['id' => 1], ['id' => 2,
+            'migration' => basename(preorderReferencesMigrationPath(), '.php'), 'batch' => 42]], [1], 42);
+        $this->expectException(DomainException::class);
+        preorderReferencesAddedRows('permissions', [['id' => 1], ['id' => 2]], [1], 42);
+    }
+
+    public function test_reference_fingerprint_allows_only_the_planned_reference_changes(): void
+    {
+        if (! in_array('sqlite', \PDO::getAvailableDrivers(), true)) {
+            $this->markTestSkipped('SQLite is required for the local fingerprint harness.');
+        }
+        $db = new class('sqlite::memory:') extends \PDO
+        {
+            public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
+            {
+                if (str_starts_with($query, 'SHOW KEYS')) {
+                    $query = "SELECT 'id' AS Column_name, 1 AS Seq_in_index";
+                } elseif (str_starts_with($query, 'SHOW COLUMNS')) {
+                    $query = "SELECT name FROM pragma_table_info('orders')";
+                }
+
+                return parent::query($query);
+            }
+        };
+        $db->exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, reference_number TEXT, status TEXT, sordid INTEGER)');
+        $db->exec("INSERT INTO orders VALUES (1,'LEGACY-1','loaded',331332),(2,'CUSTOM','draft',NULL)");
+        $expected = syncFingerprint($db, 'orders', referenceChanges: [1 => 'PRP000035001']);
+        self::assertSame('LEGACY-1', $db->query('SELECT reference_number FROM orders WHERE id=1')->fetchColumn());
+        $db->exec("UPDATE orders SET reference_number='PRP000035001' WHERE id=1");
+        self::assertSame($expected, syncFingerprint($db, 'orders'));
+        $db->exec('UPDATE orders SET sordid=999 WHERE id=1');
+        self::assertNotSame($expected, syncFingerprint($db, 'orders'));
+    }
+
     public function test_erp_api_preparation_rejects_modified_migration(): void
     {
         $this->expectException(DomainException::class);

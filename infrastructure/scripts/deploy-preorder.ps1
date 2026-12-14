@@ -8,6 +8,7 @@ param(
     [switch] $PrepareAdminColumnPresets,
     [switch] $PrepareCatalogDeletionGuards,
     [switch] $PrepareErpOrderApi,
+    [switch] $PrepareOrderReferenceNumbers,
     [string] $RunId
 )
 
@@ -34,6 +35,7 @@ function Assert-ReleasePaths {
         if ($PrepareAdminColumnPresets -and $path -ceq 'database/migrations/2026_12_03_100000_create_admin_column_presets_table.php') { continue }
         if ($PrepareCatalogDeletionGuards -and $path -ceq 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php') { continue }
         if ($PrepareErpOrderApi -and $path -ceq 'database/migrations/2026_12_08_100000_create_erp_order_api_tables.php') { continue }
+        if ($PrepareOrderReferenceNumbers -and $path -ceq 'database/migrations/2026_12_14_100000_limit_order_references_and_assign_partner_numbers.php') { continue }
         if ($path -match '^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)') {
             throw "Separate schema/build/dependency/configuration preparation required: $path. No maintenance has started."
         }
@@ -54,6 +56,7 @@ function Invoke-ReleaseRemote {
         Replace('__PREPARE_ADMIN_COLUMN_PRESETS__', $(if ($PrepareAdminColumnPresets) { '1' } else { '0' })).
         Replace('__PREPARE_CATALOG_DELETION_GUARDS__', $(if ($PrepareCatalogDeletionGuards) { '1' } else { '0' })).
         Replace('__PREPARE_ERP_ORDER_API__', $(if ($PrepareErpOrderApi) { '1' } else { '0' })).
+        Replace('__PREPARE_ORDER_REFERENCE_NUMBERS__', $(if ($PrepareOrderReferenceNumbers) { '1' } else { '0' })).
         Replace('__CATALOG_RUNTIME_LIBRARY__', $catalogLibrary)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
     $evaluation = "eval(substr(base64_decode('$encoded'), 5));"
@@ -119,7 +122,7 @@ try {
     if (-not $releaseHasLock) { throw 'Another NAS/staging deployment command is running' }
     if ($Publish -and $Mode -ne 'Deploy') { throw '-Publish is only valid with -Mode Deploy' }
     if ($Mode -eq 'PrepareCatalog' -and -not $PrepareCatalogProcessing) { throw 'PrepareCatalog requires -PrepareCatalogProcessing' }
-    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets, $PrepareCatalogDeletionGuards, $PrepareErpOrderApi).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
+    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets, $PrepareCatalogDeletionGuards, $PrepareErpOrderApi, $PrepareOrderReferenceNumbers).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
     if ($Mode -eq 'Resume' -and -not $RunId) { throw 'Resume requires the RunId printed by the interrupted deployment' }
     if (-not $RunId) { $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 12) }
     if ($RunId -notmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$') { throw 'Invalid RunId' }
@@ -165,6 +168,19 @@ try {
         try { $migrationHash = [BitConverter]::ToString($migrationHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($migrationText))).Replace('-', '').ToLowerInvariant() }
         finally { $migrationHasher.Dispose() }
         if ($migrationHash -ne '5aaf5f67972f4ad2424224a312b8722869efd3947d000c41bc6f30135b475646') { throw 'The reviewed ERP order API migration changed; no maintenance has started.' }
+    }
+    if ($PrepareOrderReferenceNumbers) {
+        $referenceSources = @{
+            'database/migrations/2026_12_14_100000_limit_order_references_and_assign_partner_numbers.php' = '58e36affa5f33f44303b371686b91599c73d09148af150740936de325099f067'
+            'app/Services/Orders/OrderReferenceNumbers.php' = '731c9ec086aed804a060d525c0edb45a41c4aeded9244b2b0faca18aa62d4a20'
+        }
+        foreach ($referencePath in $referenceSources.Keys) {
+            $referenceText = [IO.File]::ReadAllText((Join-Path $releaseRoot $referencePath)).Replace("`r`n", "`n")
+            $referenceHasher = [Security.Cryptography.SHA256]::Create()
+            try { $referenceHash = [BitConverter]::ToString($referenceHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($referenceText))).Replace('-', '').ToLowerInvariant() }
+            finally { $referenceHasher.Dispose() }
+            if ($referenceHash -ne $referenceSources[$referencePath]) { throw "Reviewed reference source changed: $referencePath. No maintenance has started." }
+        }
     }
     Write-Host "Preorder $Mode | $Target | $($releaseCommit.Substring(0, 7)) | RunId: $RunId"
     $states = @{}

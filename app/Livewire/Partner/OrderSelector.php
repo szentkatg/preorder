@@ -17,6 +17,7 @@ use App\Models\PriceListItem;
 use App\Models\Product;
 use App\Models\Season;
 use App\Models\Translation;
+use App\Services\Orders\OrderReferenceNumbers;
 use App\Services\Partner\OrderSubmissionService;
 use App\Services\Partner\PartnerSeasonContext;
 use App\Services\Partner\PartnerSeasonVisibility;
@@ -24,6 +25,7 @@ use App\Services\Partner\SalesRepOrderSummaryService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -58,6 +60,12 @@ class OrderSelector extends Component
     public ?int $orderTypeId = null;
 
     public string $referenceNumber = '';
+
+    #[Locked]
+    public ?string $suggestedReferenceNumber = null;
+
+    #[Locked]
+    public ?int $suggestionPartnerId = null;
 
     public ?int $selectedOrderId = null;
 
@@ -563,19 +571,21 @@ class OrderSelector extends Component
             ->findOrFail($this->partnerAddressId);
 
         abort_unless($this->canUseAddress($address), 403);
+        $automatic = $this->suggestionPartnerId === (int) $address->partner_id
+            && $this->suggestedReferenceNumber !== null && $this->referenceNumber === $this->suggestedReferenceNumber;
 
         $this->validate([
             'referenceNumber' => [
                 'required',
                 'string',
-                'max:100',
-                Rule::unique('orders', 'reference_number')
+                'max:12',
+                ...($automatic ? [] : [Rule::unique('orders', 'reference_number')
                     ->where(fn ($query) => $query
                         ->where('season_id', $this->seasonId)
                         ->where('partner_id', $address->partner_id)
                         ->where('partner_address_id', $address->id)
                         ->where('brand_id', $this->brandId)
-                        ->where('order_sheet_type_id', $this->orderSheetTypeId)),
+                        ->where('order_sheet_type_id', $this->orderSheetTypeId))]),
             ],
             'orderTypeId' => [
                 'required',
@@ -587,25 +597,33 @@ class OrderSelector extends Component
         ], [
             'referenceNumber.required' => __('partner.reference_number_required'),
             'referenceNumber.unique' => __('partner.reference_number_already_exists'),
+            'referenceNumber.max' => __('partner.reference_number_max'),
             'orderTypeId.required' => __('partner.order_type_required'),
             'orderTypeId.exists' => __('partner.order_type_invalid'),
         ]);
 
         $currencyId = $address->currency_id ?? $address->priceList?->currency_id;
 
-        return Order::create([
-            'season_id' => $this->seasonId,
-            'partner_id' => $address->partner_id,
-            'partner_address_id' => $address->id,
-            'brand_id' => $this->brandId,
-            'order_sheet_type_id' => $this->orderSheetTypeId,
-            'reference_number' => trim($this->referenceNumber),
-            'order_type_id' => $this->orderTypeId,
-            'price_list_id' => $address->price_list_id,
-            'currency_id' => $currencyId,
-            'language_id' => $address->language_id,
-            'status' => 'draft',
-        ]);
+        try {
+            $order = app(OrderReferenceNumbers::class)->create([
+                'season_id' => $this->seasonId,
+                'partner_id' => $address->partner_id,
+                'partner_address_id' => $address->id,
+                'brand_id' => $this->brandId,
+                'order_sheet_type_id' => $this->orderSheetTypeId,
+                'reference_number' => trim($this->referenceNumber),
+                'order_type_id' => $this->orderTypeId,
+                'price_list_id' => $address->price_list_id,
+                'currency_id' => $currencyId,
+                'language_id' => $address->language_id,
+                'status' => 'draft',
+            ], $automatic);
+        } catch (ValidationException $error) {
+            throw ValidationException::withMessages(['referenceNumber' => $error->errors()['reference_number'] ?? $error->getMessage()]);
+        }
+        $this->referenceNumber = $order->reference_number;
+
+        return $order;
     }
 
     public function proceed()
@@ -1199,6 +1217,8 @@ class OrderSelector extends Component
     protected function resetNewOrderFields(): void
     {
         $this->referenceNumber = '';
+        $this->suggestedReferenceNumber = null;
+        $this->suggestionPartnerId = null;
         $this->orderTypeId = $this->defaultOrderTypeId();
     }
 
@@ -1211,6 +1231,16 @@ class OrderSelector extends Component
     public function render()
     {
         $this->autoSelectSingleOptions();
+        $partner = $this->selectedAddress?->partner;
+        if ($partner && $this->suggestionPartnerId !== (int) $partner->id) {
+            $this->suggestionPartnerId = (int) $partner->id;
+            try {
+                $this->referenceNumber = $this->suggestedReferenceNumber = app(OrderReferenceNumbers::class)->suggest($partner);
+            } catch (ValidationException $error) {
+                $this->suggestedReferenceNumber = null;
+                $this->addError('referenceNumber', $error->errors()['reference_number'][0]);
+            }
+        }
 
         return view('livewire.partner.order-selector')
             ->layout('components.layouts.app');

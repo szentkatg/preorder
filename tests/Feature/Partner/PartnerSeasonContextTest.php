@@ -336,6 +336,31 @@ class PartnerSeasonContextTest extends TestCase
         $this->assertDatabaseMissing('orders', ['reference_number' => 'NEW-REF', 'season_id' => $this->other->id]);
     }
 
+    public function test_new_orders_offer_an_editable_partner_reference_and_allocate_on_save(): void
+    {
+        $first = Livewire::test(OrderSelector::class)->assertSet('referenceNumber', 'PRP000001001');
+        $second = Livewire::test(OrderSelector::class)->assertSet('referenceNumber', 'PRP000001001');
+        $first->call('proceed')->assertHasNoErrors();
+        $second->call('proceed')->assertHasNoErrors();
+        $this->assertDatabaseHas('orders', ['reference_number' => 'PRP000001001']);
+        $this->assertDatabaseHas('orders', ['reference_number' => 'PRP000001002']);
+        Livewire::test(OrderSelector::class)->set('referenceNumber', 'MY-OWN-REF')->call('proceed')->assertHasNoErrors();
+        $this->assertDatabaseHas('orders', ['reference_number' => 'MY-OWN-REF']);
+    }
+
+    public function test_new_orders_reject_a_reference_longer_than_twelve_characters(): void
+    {
+        Livewire::test(OrderSelector::class)->set('referenceNumber', 'OVERLONG-1234X')->call('proceed')
+            ->assertHasErrors(['referenceNumber' => 'max']);
+        $this->assertDatabaseMissing('orders', ['reference_number' => 'OVERLONG-1234X']);
+    }
+
+    public function test_reference_suggestion_cannot_be_forged_from_the_browser(): void
+    {
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+        Livewire::test(OrderSelector::class)->set('suggestedReferenceNumber', 'PRP000001100');
+    }
+
     public function test_an_old_tab_cannot_save_after_the_session_changes_season(): void
     {
         $order = $this->orders[$this->season->id];

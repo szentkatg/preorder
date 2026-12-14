@@ -93,6 +93,23 @@ szintetikus PDF-kiolvasással és JPEG-rendereléssel is ellenőriz. Nem hoz lé
 üzleti katalógust/terméket vagy publikált oldalképet. Ugyanazon release Resume
 esetén a `-PrepareCatalogProcessing` kapcsoló ismét szükséges.
 
+### Rendelési hivatkozások átállítása
+
+Külön engedélyezett, SHA256-tal rögzített migráció és számozási szolgáltatás:
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode Deploy -Publish -PrepareOrderReferenceNumbers
+```
+
+Más séma-előkészítési kapcsolóval nem kombinálható. Mentés és maintenance után
+csak az előre eltárolt terv szerinti hivatkozáscseréket engedi az orders táblában;
+minden más rendelési mező és üzleti tábla teljes tartalmi lenyomata változatlan
+kell maradjon. A két új tábla sorait pontosan a tervhez hasonlítja, és ellenőrzi
+a VARCHAR(12) mezőt. Új jogosultság nem keletkezhet. A terv elkészítése kapacitás-
+és partnerkód-ellenőrzéssel történik; folyamatban lévő ERP-küldésnél megáll.
+A régi–új megfeleltetés a privát release-mentésben és az adatbázisban is megmarad.
+Resume esetén ugyanaz a konkrét kapcsoló szükséges. Az éles továbbra sem célpont.
+
 ### ERP rendelés API első telepítése
 
 A `-PrepareErpOrderApi` kivétel kizárólag a SHA256-tal rögzített

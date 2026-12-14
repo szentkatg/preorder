@@ -76,7 +76,7 @@ class BulkOrderSubmissionTest extends TestCase
         foreach (['first' => 'draft', 'second' => 'editing', 'submitted' => 'submitted', 'unselected' => 'draft'] as $key => $status) {
             $this->orders[$key] = Order::create(['season_id' => $season->id, 'partner_id' => $partner->id,
                 'partner_address_id' => $this->address->id, 'brand_id' => $brand->id, 'order_sheet_type_id' => $type->id,
-                'reference_number' => 'REF-'.$key, 'price_list_id' => $list->id, 'currency_id' => $currency->id,
+                'reference_number' => 'REF-'.substr($key, 0, 8), 'price_list_id' => $list->id, 'currency_id' => $currency->id,
                 'status' => $status, 'submitted_at' => $status === 'submitted' ? now()->subDay() : null]);
         }
         $group = ItemMainGroup::create(['code' => 'B01', 'name' => 'Bags']);

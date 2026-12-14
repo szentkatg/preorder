@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Orders\Schemas;
 
+use App\Filament\Resources\Orders\Pages\CreateOrder;
 use App\Models\Brand;
 use App\Models\Order;
 use App\Models\OrderSheetType;
@@ -37,7 +38,10 @@ class OrderForm
                     ->live()
                     ->required()
                     ->disabled(fn ($record) => $record?->isSubmitted())
-                    ->afterStateUpdated(function (Set $set) {
+                    ->afterStateUpdated(function (Set $set, ?int $state, $livewire) {
+                        if ($livewire instanceof CreateOrder) {
+                            $set('reference_number', $livewire->suggestReferenceNumber($state));
+                        }
                         $set('partner_address_id', null);
                         $set('price_list_id', null);
                         $set('currency_id', null);
@@ -119,7 +123,8 @@ class OrderForm
                 TextInput::make('reference_number')
                     ->label('Hivatkozási szám')
                     ->required()
-                    ->maxLength(100)
+                    ->maxLength(12)
+                    ->helperText('Alapértelmezés: PR + a partnerkód első 7 karaktere + 3 jegyű sorszám. Módosítható.')
                     ->dehydrateStateUsing(
                         fn (?string $state): ?string => filled($state)
                             ? trim($state)
@@ -129,7 +134,12 @@ class OrderForm
                         table: Order::class,
                         column: 'reference_number',
                         ignoreRecord: true,
-                        modifyRuleUsing: fn (Unique $rule, Get $get): Unique => $rule
+                        modifyRuleUsing: fn (Unique $rule, Get $get, $livewire): Unique => $rule
+                            // A stale automatically offered number is allocated again under lock.
+                            ->when($livewire instanceof CreateOrder && $livewire->suggestedReferenceNumber !== null
+                                && (int) $get('partner_id') === $livewire->suggestionPartnerId
+                                && $get('reference_number') === $livewire->suggestedReferenceNumber,
+                                fn (Unique $rule) => $rule->where(fn ($query) => $query->whereRaw('1 = 0')))
                             ->where('season_id', $get('season_id'))
                             ->where('partner_id', $get('partner_id'))
                             ->where('partner_address_id', $get('partner_address_id'))
