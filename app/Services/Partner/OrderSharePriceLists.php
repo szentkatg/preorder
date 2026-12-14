@@ -17,7 +17,7 @@ class OrderSharePriceLists
         $addresses = PartnerAddress::query()->where('active', true)
             ->whereIn('partner_id', $partner)->whereNotNull('price_list_id');
 
-        if ($user?->role === PartnerUser::ROLE_ADDRESS_USER) {
+        if ($user) {
             $addresses->whereIn('id', $user->accessibleAddressesQuery()->select('partner_addresses.id'));
 
             if (! $user->active || ! $user->canAccessOrder($order)) {

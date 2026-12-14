@@ -9,6 +9,7 @@ param(
     [switch] $PrepareCatalogDeletionGuards,
     [switch] $PrepareErpOrderApi,
     [switch] $PrepareOrderReferenceNumbers,
+    [switch] $PreparePartnerAddressGrants,
     [string] $RunId
 )
 
@@ -36,6 +37,7 @@ function Assert-ReleasePaths {
         if ($PrepareCatalogDeletionGuards -and $path -ceq 'database/migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php') { continue }
         if ($PrepareErpOrderApi -and $path -ceq 'database/migrations/2026_12_08_100000_create_erp_order_api_tables.php') { continue }
         if ($PrepareOrderReferenceNumbers -and $path -ceq 'database/migrations/2026_12_14_100000_limit_order_references_and_assign_partner_numbers.php') { continue }
+        if ($PreparePartnerAddressGrants -and $path -ceq 'database/migrations/2026_12_14_150000_create_partner_user_address_grants_table.php') { continue }
         if ($path -match '^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)') {
             throw "Separate schema/build/dependency/configuration preparation required: $path. No maintenance has started."
         }
@@ -57,6 +59,7 @@ function Invoke-ReleaseRemote {
         Replace('__PREPARE_CATALOG_DELETION_GUARDS__', $(if ($PrepareCatalogDeletionGuards) { '1' } else { '0' })).
         Replace('__PREPARE_ERP_ORDER_API__', $(if ($PrepareErpOrderApi) { '1' } else { '0' })).
         Replace('__PREPARE_ORDER_REFERENCE_NUMBERS__', $(if ($PrepareOrderReferenceNumbers) { '1' } else { '0' })).
+        Replace('__PREPARE_PARTNER_ADDRESS_GRANTS__', $(if ($PreparePartnerAddressGrants) { '1' } else { '0' })).
         Replace('__CATALOG_RUNTIME_LIBRARY__', $catalogLibrary)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
     $evaluation = "eval(substr(base64_decode('$encoded'), 5));"
@@ -122,7 +125,7 @@ try {
     if (-not $releaseHasLock) { throw 'Another NAS/staging deployment command is running' }
     if ($Publish -and $Mode -ne 'Deploy') { throw '-Publish is only valid with -Mode Deploy' }
     if ($Mode -eq 'PrepareCatalog' -and -not $PrepareCatalogProcessing) { throw 'PrepareCatalog requires -PrepareCatalogProcessing' }
-    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets, $PrepareCatalogDeletionGuards, $PrepareErpOrderApi, $PrepareOrderReferenceNumbers).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
+    if (@($PrepareOrderStatusAudit, $PrepareCatalogProcessing, $PrepareAdminColumnPresets, $PrepareCatalogDeletionGuards, $PrepareErpOrderApi, $PrepareOrderReferenceNumbers, $PreparePartnerAddressGrants).Where({ $_ }).Count -gt 1) { throw 'Only one specifically reviewed schema preparation may be selected' }
     if ($Mode -eq 'Resume' -and -not $RunId) { throw 'Resume requires the RunId printed by the interrupted deployment' }
     if (-not $RunId) { $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 12) }
     if ($RunId -notmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$') { throw 'Invalid RunId' }
@@ -181,6 +184,13 @@ try {
             finally { $referenceHasher.Dispose() }
             if ($referenceHash -ne $referenceSources[$referencePath]) { throw "Reviewed reference source changed: $referencePath. No maintenance has started." }
         }
+    }
+    if ($PreparePartnerAddressGrants) {
+        $grantText = [IO.File]::ReadAllText((Join-Path $releaseRoot 'database/migrations/2026_12_14_150000_create_partner_user_address_grants_table.php')).Replace("`r`n", "`n")
+        $grantHasher = [Security.Cryptography.SHA256]::Create()
+        try { $grantHash = [BitConverter]::ToString($grantHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($grantText))).Replace('-', '').ToLowerInvariant() }
+        finally { $grantHasher.Dispose() }
+        if ($grantHash -ne '0e1c16895601f56e534e0420dad415f69906528b5e25ef1348fab6d42dd9b729') { throw 'Reviewed address-grant migration changed; no maintenance has started.' }
     }
     Write-Host "Preorder $Mode | $Target | $($releaseCommit.Substring(0, 7)) | RunId: $RunId"
     $states = @{}

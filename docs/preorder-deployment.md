@@ -93,6 +93,24 @@ szintetikus PDF-kiolvasással és JPEG-rendereléssel is ellenőriz. Nem hoz lé
 üzleti katalógust/terméket vagy publikált oldalképet. Ugyanazon release Resume
 esetén a `-PrepareCatalogProcessing` kapcsoló ismét szükséges.
 
+### Partnerfelhasználók címenkénti kiegészítő hozzáférése
+
+A `-PreparePartnerAddressGrants` kapcsoló kizárólag a SHA256-tal rögzített
+`2026_12_14_150000_create_partner_user_address_grants_table.php` migrációt engedi.
+Más séma-előkészítési kapcsolóval nem kombinálható; éles környezetet nem céloz.
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-preorder.ps1 -Target Both -Mode Deploy -Publish -PreparePartnerAddressGrants
+```
+
+Maintenance és ellenőrzött teljes mentés után egy üres kapcsolótábla és egy
+migrációs sor keletkezik. A meglévő üzleti adatok, jelszavak, rendelési sorok,
+jogosultságok és cím-/partnerhozzárendelések teljes tartalmi lenyomata változatlan
+kell maradjon. A telepítés nem hoz létre felhasználót, és nem csatol címet:
+ez később külön jóváhagyott partnerpool-átvételi művelet. A health check a
+táblát és a kiegészített hozzáférési lekérdezéseket is ellenőrzi. Resume
+esetén ugyanaz a konkrét kapcsoló szükséges.
+
 ### Rendelési hivatkozások átállítása
 
 Külön engedélyezett, SHA256-tal rögzített migráció és számozási szolgáltatás:

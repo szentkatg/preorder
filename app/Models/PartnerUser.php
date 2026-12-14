@@ -14,10 +14,12 @@ use Illuminate\Notifications\Notifiable;
 
 class PartnerUser extends Authenticatable implements CanResetPasswordContract
 {
-    use Notifiable, CanResetPassword;
+    use CanResetPassword, Notifiable;
 
     public const ROLE_PARTNER_ADMIN = 'partner_admin';
+
     public const ROLE_ADDRESS_USER = 'address_user';
+
     public const ROLE_SALES_REP = 'sales_rep';
 
     protected $fillable = [
@@ -70,6 +72,11 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
         )->withTimestamps();
     }
 
+    public function additionalAddresses(): BelongsToMany
+    {
+        return $this->belongsToMany(PartnerAddress::class, 'partner_user_address_grants', 'partner_user_id', 'partner_address_id')->withTimestamps();
+    }
+
     public function accessibleOrdersQuery(): Builder
     {
         return app(PartnerAccessService::class)
@@ -105,7 +112,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
         return app(PartnerAccessService::class)
             ->canAccessOrder($this, $order);
     }
-    
+
     public static function exportColumns(): array
     {
         return [
@@ -115,7 +122,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
             'role' => 'Szerepkör',
             'partner.erp_partner_code' => 'Saját partner ERP kód',
             'partner.name' => 'Saját partner',
-    
+
             'address_codes' => [
                 'label' => 'Hozzárendelt címkódok',
                 'value' => fn (self $user) => $user->addresses
@@ -123,7 +130,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
                     ->filter()
                     ->implode(', '),
             ],
-    
+
             'address_names' => [
                 'label' => 'Hozzárendelt címek',
                 'value' => fn (self $user) => $user->addresses
@@ -131,7 +138,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
                     ->filter()
                     ->implode(', '),
             ],
-    
+
             'partner_codes' => [
                 'label' => 'Hozzárendelt partner ERP kódok',
                 'value' => fn (self $user) => $user->partners
@@ -139,7 +146,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
                     ->filter()
                     ->implode(', '),
             ],
-    
+
             'partner_names' => [
                 'label' => 'Hozzárendelt partnerek',
                 'value' => fn (self $user) => $user->partners
@@ -147,19 +154,19 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
                     ->filter()
                     ->implode(', '),
             ],
-    
+
             'active' => [
                 'label' => 'Aktív',
                 'value' => fn (self $user) => $user->active ? 'Igen' : 'Nem',
             ],
-    
+
             'created_at' => [
                 'label' => 'Létrehozva',
                 'value' => fn (self $user) => optional($user->created_at)->format('Y-m-d H:i:s'),
             ],
         ];
     }
-    
+
     public static function exportRelations(): array
     {
         return [
@@ -168,7 +175,7 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
             'partners',
         ];
     }
-    
+
     public static function exportStringColumns(): array
     {
         return [
@@ -177,10 +184,9 @@ class PartnerUser extends Authenticatable implements CanResetPasswordContract
             'partner_codes',
         ];
     }
-    
+
     public static function exportOrderBy(): ?string
     {
         return 'name';
-    }    
-    
+    }
 }

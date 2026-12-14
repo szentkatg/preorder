@@ -117,6 +117,19 @@ class OrderSharePriceListAccessTest extends TestCase
             array_keys($page->instance()->sharePriceListOptions()));
     }
 
+    public function test_partner_admin_with_only_an_additional_address_cannot_share_other_addresses_price_lists(): void
+    {
+        $this->user->update(['partner_id' => $this->foreignPartner->id]);
+        $this->user->additionalAddresses()->attach($this->address);
+        $page = $this->page()->assertSuccessful();
+        $this->assertSame([$this->lists['whole']->id], array_keys($page->instance()->sharePriceListOptions()));
+        $this->assertFalse($this->user->canAccessAddress(PartnerAddress::where('addrid', 'A-dist')->firstOrFail()));
+        $link = $this->link($this->lists['whole']->id);
+        $this->assertTrue($link->isAvailable());
+        $this->user->additionalAddresses()->detach($this->address);
+        $this->assertFalse($link->fresh()->isAvailable());
+    }
+
     public static function sharingPanelContexts(): array
     {
         return [['partner_admin', 'hu'], ['partner_admin', 'en'], ['address_user', 'hu'], ['address_user', 'en']];

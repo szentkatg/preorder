@@ -55,6 +55,7 @@ class DatabaseMigrationTest extends TestCase
         $this->assertTrue(Schema::hasTable('model_has_permissions'));
         $this->assertTrue(Schema::hasTable('role_has_permissions'));
         $this->assertTrue(Schema::hasTable('order_types'));
+        $this->assertTrue(Schema::hasColumns('partner_user_address_grants', ['partner_user_id', 'partner_address_id']));
         $this->assertTrue(Schema::hasColumns('order_reference_counters', ['prefix', 'last_number']));
         $this->assertTrue(Schema::hasColumns('order_reference_changes', ['order_id', 'partner_id', 'old_reference', 'new_reference']));
         $this->assertTrue(Schema::hasColumns('sku_replacements', ['season_id', 'old_sku_code', 'new_sku_code']));

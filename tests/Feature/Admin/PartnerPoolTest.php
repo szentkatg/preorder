@@ -5,6 +5,7 @@ namespace Tests\Feature\Admin;
 use App\Exports\AdminTableExport;
 use App\Filament\Pages\ErpPartnerPool;
 use App\Filament\Resources\PartnerAddresses\Pages\EditPartnerAddress;
+use App\Filament\Resources\PartnerUsers\Pages\EditPartnerUser;
 use App\Models\AdminUiPreference;
 use App\Models\Brand;
 use App\Models\Currency;
@@ -15,6 +16,7 @@ use App\Models\Partner;
 use App\Models\PartnerAddress;
 use App\Models\PartnerPool;
 use App\Models\PartnerPoolSyncState;
+use App\Models\PartnerUser;
 use App\Models\PriceList;
 use App\Models\Supplier;
 use App\Models\User;
@@ -23,6 +25,8 @@ use Filament\Facades\Filament;
 use Filament\Tables\Enums\RecordActionsPosition;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -113,6 +117,53 @@ class PartnerPoolTest extends TestCase
             ->assertTableColumnStateSet('sales_representative_name', null, $null);
     }
 
+    public function test_multiple_representatives_can_be_filtered_with_current_snapshot_names_and_master_fallback(): void
+    {
+        $rep = $this->row(['erp_partner_code' => 'REP-A', 'partner_name' => 'Anna', 'sales_rep_erp_partner_code' => null]);
+        $this->row(['erp_partner_code' => 'REP-A', 'partner_name' => 'Anna', 'addrid' => 'REP-A-2', 'sales_rep_erp_partner_code' => null]);
+        Partner::create(['erp_partner_code' => 'REP-B', 'name' => 'Béla']);
+        $first = $this->row(['erp_partner_code' => 'FIRST', 'sales_rep_erp_partner_code' => 'REP-A']);
+        $second = $this->row(['erp_partner_code' => 'SECOND', 'sales_rep_erp_partner_code' => 'REP-B']);
+        $unknown = $this->row(['erp_partner_code' => 'THIRD', 'sales_rep_erp_partner_code' => 'REP-C']);
+        $unassigned = $this->row(['erp_partner_code' => 'FOURTH', 'sales_rep_erp_partner_code' => '']);
+        $stale = $this->row(['batch_id' => (string) Str::uuid(), 'erp_partner_code' => 'OLD', 'sales_rep_erp_partner_code' => 'OLD-REP']);
+        $page = Livewire::test(ErpPartnerPool::class)->assertSuccessful();
+        $filter = $page->instance()->getTable()->getFilter('sales_rep_erp_partner_code');
+        $this->assertTrue($filter->isMultiple());
+        $this->assertSame(['REP-A' => 'REP-A — Anna', 'REP-B' => 'REP-B — Béla', 'REP-C' => 'REP-C'], $filter->getOptions());
+        $page->filterTable('sales_rep_erp_partner_code', ['REP-A', 'REP-B'])
+            ->assertCanSeeTableRecords([$first, $second])
+            ->assertCanNotSeeTableRecords([$rep, $unknown, $unassigned, $stale])->assertCountTableRecords(2);
+        $page->filterTable('sales_rep_erp_partner_code', ['REP-C'])->assertCanSeeTableRecords([$unknown])->assertCountTableRecords(1);
+        $page->removeTableFilter('sales_rep_erp_partner_code')->assertCountTableRecords(6);
+    }
+
+    public function test_master_membership_filters_use_partner_code_and_can_be_combined_with_representatives(): void
+    {
+        $neither = $this->row(['erp_partner_code' => 'NEITHER', 'sales_rep_erp_partner_code' => 'REP-A']);
+        $customer = $this->row(['erp_partner_code' => 'CUSTOMER', 'sales_rep_erp_partner_code' => 'REP-A']);
+        $supplier = $this->row(['erp_partner_code' => 'SUPPLIER', 'sales_rep_erp_partner_code' => 'REP-B']);
+        $both = $this->row(['erp_partner_code' => 'BOTH', 'sales_rep_erp_partner_code' => 'REP-B']);
+        // Even inactive master records exist; different names and missing addresses
+        // must not change the partner-level membership check.
+        foreach ([$customer, $both] as $row) {
+            Partner::create(['erp_partner_code' => $row->erp_partner_code, 'name' => 'Different name', 'active' => false]);
+        }
+        foreach ([$supplier, $both] as $row) {
+            Supplier::create(['erp_partner_code' => $row->erp_partner_code, 'name' => 'Different name', 'active' => false]);
+        }
+        $this->row(['batch_id' => (string) Str::uuid(), 'erp_partner_code' => 'STALE']);
+        $page = Livewire::test(ErpPartnerPool::class)->assertCountTableRecords(4);
+        $page->filterTable('in_customer_master', false)->assertCanSeeTableRecords([$neither, $supplier])->assertCountTableRecords(2);
+        $page->filterTable('in_supplier_master', false)->assertCanSeeTableRecords([$neither])->assertCountTableRecords(1);
+        $page->removeTableFilter('in_customer_master')->assertCanSeeTableRecords([$neither, $customer])->assertCountTableRecords(2);
+        $page->filterTable('in_supplier_master', true)->assertCanSeeTableRecords([$supplier, $both])->assertCountTableRecords(2);
+        $page->filterTable('in_customer_master', true)->assertCanSeeTableRecords([$both])->assertCountTableRecords(1);
+        $page->removeTableFilter('in_supplier_master')->assertCanSeeTableRecords([$customer, $both])->assertCountTableRecords(2);
+        $page->filterTable('sales_rep_erp_partner_code', ['REP-A'])->assertCanSeeTableRecords([$customer])->assertCountTableRecords(1);
+        $page->filterTable('in_customer_master', false)->assertCanSeeTableRecords([$neither])->assertCountTableRecords(1);
+    }
+
     public function test_representative_name_can_be_searched_and_sorted_in_the_table(): void
     {
         $alpha = $this->row(['erp_partner_code' => 'REP-A', 'partner_name' => 'Anna', 'sales_rep_erp_partner_code' => null]);
@@ -131,18 +182,27 @@ class PartnerPoolTest extends TestCase
             ->assertCanNotSeeTableRecords([$second, $alpha]);
     }
 
-    public function test_creates_customer_and_selected_address_without_accounts_or_unselected_addresses(): void
+    public function test_creates_customer_selected_address_and_initial_partner_account(): void
     {
         $row = $this->row();
         $this->row(['addrid' => '000124', 'address_name' => 'Másik üzlet']);
         $result = $this->import($row);
-        $this->assertSame(['partner', 'address'], $result['created']);
+        $this->assertSame(['partner', 'address', 'partner_user'], $result['created']);
         $this->assertDatabaseHas('partners', ['erp_partner_code' => 'P000001', 'sales_rep_erp_partner_code' => 'P000444']);
         $this->assertDatabaseHas('partner_addresses', ['addrid' => '000123', 'country' => 'HU', 'zip' => '0123']);
         $this->assertDatabaseCount('partner_addresses', 1);
         $this->assertDatabaseCount('partner_address_brand', 1);
         $this->assertDatabaseCount('partner_address_order_sheet_type', 1);
-        $this->assertDatabaseCount('partner_users', 0);
+        $this->assertDatabaseCount('partner_users', 1);
+        $account = PartnerUser::findOrFail($result['partner_user_id']);
+        $this->assertSame($result['partner_id'], $account->partner_id);
+        $this->assertSame('partner@example.invalid', $account->email);
+        $this->assertSame('Kapcsolattartó', $account->name);
+        $this->assertSame(PartnerUser::ROLE_PARTNER_ADMIN, $account->role);
+        $this->assertTrue($account->active);
+        $this->assertTrue(Hash::check('aa11', $account->password));
+        $this->assertNotSame('aa11', $account->getRawOriginal('password'));
+        $this->assertSame(['partner', 'address', 'partner_user'], json_decode(DB::table('partnerpool_import_logs')->value('created_records'), true));
         $this->assertDatabaseCount('suppliers', 0);
         $this->assertDatabaseHas('partnerpool_import_logs', ['erp_partner_code' => 'P000001', 'target_type' => 'customer']);
     }
@@ -203,7 +263,7 @@ class PartnerPoolTest extends TestCase
         $this->assertSame([], $defaults['order_sheet_type_ids']);
         $this->assertNull($defaults['price_list_id']);
         $this->assertNull($defaults['suggestion_notice']);
-        $this->assertSame(['partner', 'address'], $this->import($row)['created']);
+        $this->assertSame(['partner', 'address', 'partner_user'], $this->import($row)['created']);
     }
 
     public function test_order_type_suggestions_are_prefilled_editable_and_saved_only_for_the_new_address(): void
@@ -315,11 +375,12 @@ class PartnerPoolTest extends TestCase
     {
         $row = $this->row();
         $result = $this->import($row, ['target_type' => 'both']);
-        $this->assertSame(['partner', 'address', 'supplier'], $result['created']);
+        $this->assertSame(['partner', 'address', 'partner_user', 'supplier'], $result['created']);
         $this->assertDatabaseHas('suppliers', ['erp_partner_code' => 'P000001', 'addrid' => '000123', 'country_code' => 'HU']);
         $supplierOnly = $this->row(['erp_partner_code' => 'S000002', 'addrid' => null, 'address_name' => null, 'partner_type' => 'supplier']);
         $this->import($supplierOnly, ['target_type' => 'supplier', 'country' => 'CN']);
         $this->assertDatabaseCount('partners', 1);
+        $this->assertDatabaseCount('partner_users', 1);
         $this->assertDatabaseHas('suppliers', ['erp_partner_code' => 'S000002', 'country_code' => 'CN']);
     }
 
@@ -344,6 +405,249 @@ class PartnerPoolTest extends TestCase
         $this->assertDatabaseCount('partners', 1);
         $this->assertDatabaseCount('partner_addresses', 1);
         $this->assertDatabaseCount('suppliers', 1);
+    }
+
+    public function test_existing_user_including_inactive_address_user_is_preserved_and_not_duplicated(): void
+    {
+        $row = $this->row();
+        $result = $this->import($row);
+        $user = PartnerUser::findOrFail($result['partner_user_id']);
+        $user->update(['name' => 'Manual contact', 'email' => 'manual@example.invalid',
+            'password' => 'unchanged-password', 'role' => PartnerUser::ROLE_ADDRESS_USER, 'active' => false]);
+        $user->addresses()->attach($result['address_id']);
+        $before = $user->fresh()->getAttributes();
+        $row->update(['partner_email' => null, 'contact_name' => null]);
+        $this->assertSame([], $this->import($row)['created']);
+        $secondAddress = $this->row(['addrid' => '000124', 'partner_email' => 'different@example.invalid', 'contact_name' => 'Other name']);
+        $this->assertSame(['address'], $this->import($secondAddress)['created']);
+        $this->assertDatabaseCount('partner_users', 1);
+        $this->assertSame($before, $user->fresh()->getAttributes());
+        $this->assertSame([$result['address_id']], $user->addresses()->pluck('partner_addresses.id')->all());
+        $this->assertTrue(Hash::check('unchanged-password', $user->fresh()->password));
+    }
+
+    public function test_import_creates_missing_account_for_existing_partner_and_normalizes_source_identity(): void
+    {
+        $partner = Partner::create(['erp_partner_code' => 'P000001', 'name' => 'Existing partner', 'email' => 'kept@example.invalid']);
+        $row = $this->row(['partner_email' => '  Partner@Example.Invalid ', 'contact_name' => ' Contact Person ']);
+        $result = $this->import($row);
+        $this->assertSame(['address', 'partner_user'], $result['created']);
+        $this->assertSame($partner->id, $result['partner_id']);
+        $this->assertDatabaseHas('partner_users', ['partner_id' => $partner->id, 'name' => 'Contact Person', 'email' => 'partner@example.invalid']);
+        $this->assertSame('kept@example.invalid', $partner->fresh()->email);
+        $this->assertSame([], $this->import($row)['created']);
+    }
+
+    public function test_assigned_sales_representative_does_not_replace_a_customers_own_account(): void
+    {
+        $partner = Partner::create(['erp_partner_code' => 'P000001', 'name' => 'Customer']);
+        $repPartner = Partner::create(['erp_partner_code' => 'P000444', 'name' => 'Representative']);
+        $rep = PartnerUser::create(['partner_id' => $repPartner->id, 'name' => 'Rep', 'email' => 'rep@example.invalid',
+            'password' => 'keep', 'role' => PartnerUser::ROLE_SALES_REP, 'active' => true]);
+        $rep->partners()->attach($partner);
+        $result = $this->import($this->row());
+        $this->assertContains('partner_user', $result['created']);
+        $this->assertDatabaseCount('partner_users', 2);
+        $this->assertSame([$partner->id], $rep->partners()->pluck('partners.id')->all());
+    }
+
+    public function test_invalid_or_missing_account_details_roll_back_the_import(): void
+    {
+        foreach ([['partner_email' => null], ['partner_email' => 'not-an-email'], ['partner_email' => 'first@example.invalid;second@example.invalid'],
+            ['contact_name' => '  '], ['contact_name' => str_repeat('N', 256)]] as $bad) {
+            try {
+                $this->import($this->row($bad));
+                $this->fail('Invalid account details were accepted');
+            } catch (ValidationException $error) {
+                $this->assertArrayHasKey(array_key_exists('contact_name', $bad) ? 'new_user_name' : 'new_user_email', $error->errors());
+            }
+        }
+        $this->assertDatabaseCount('partners', 0);
+        $this->assertDatabaseCount('partner_addresses', 0);
+        $this->assertDatabaseCount('partner_users', 0);
+        $this->assertDatabaseCount('partnerpool_import_logs', 0);
+    }
+
+    public function test_duplicate_email_never_reassigns_another_partners_account(): void
+    {
+        $other = Partner::create(['erp_partner_code' => 'OTHER', 'name' => 'Other partner']);
+        $account = PartnerUser::create(['partner_id' => $other->id, 'name' => 'Other user', 'email' => 'PARTNER@EXAMPLE.INVALID',
+            'password' => 'keep-password', 'role' => PartnerUser::ROLE_PARTNER_ADMIN, 'active' => true]);
+        $before = $account->fresh()->getAttributes();
+        try {
+            $this->import($this->row());
+            $this->fail('Duplicate email was accepted');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('new_user_email', $error->errors());
+        }
+        $this->assertSame($before, $account->fresh()->getAttributes());
+        $this->assertDatabaseCount('partners', 1);
+        $this->assertDatabaseCount('partner_addresses', 0);
+        $this->assertDatabaseCount('partner_users', 1);
+        $this->assertDatabaseCount('partnerpool_import_logs', 0);
+    }
+
+    public function test_invalid_manual_account_values_do_not_fall_back_to_pool_defaults(): void
+    {
+        $row = $this->row();
+        foreach (['new_user_email', 'new_user_name'] as $field) {
+            foreach ([null, ['unexpected']] as $value) {
+                try {
+                    $this->import($row, [$field => $value]);
+                    $this->fail('Invalid manual account value was accepted');
+                } catch (ValidationException $error) {
+                    $this->assertArrayHasKey($field, $error->errors());
+                }
+            }
+        }
+        $this->assertDatabaseCount('partners', 0);
+        $this->assertDatabaseCount('partner_addresses', 0);
+        $this->assertDatabaseCount('partner_users', 0);
+        $this->assertDatabaseCount('partnerpool_import_logs', 0);
+    }
+
+    public function test_account_creation_requires_its_native_permission_and_existing_account_needs_no_reset_permission(): void
+    {
+        $row = $this->row();
+        $operator = User::factory()->create();
+        foreach (['View:ErpPartnerPool', 'Import:PartnerPool', 'Create:Partner', 'Create:PartnerAddress'] as $name) {
+            $operator->givePermissionTo(Permission::findOrCreate($name, 'web'));
+        }
+        $this->actingAs($operator);
+        try {
+            $this->import($row);
+            $this->fail('Account creation permission was bypassed');
+        } catch (AuthorizationException) {
+        }
+        $this->assertDatabaseCount('partners', 0);
+        $this->assertDatabaseCount('partner_users', 0);
+        $operator->givePermissionTo(Permission::findOrCreate('Create:PartnerUser', 'web'));
+        $this->import($row);
+        $operator->revokePermissionTo('Create:PartnerUser');
+        $this->assertSame([], $this->import($row)['created']);
+    }
+
+    public function test_account_fields_are_prefilled_and_can_be_repaired_without_changing_the_pool(): void
+    {
+        $row = $this->row(['partner_email' => 'bad', 'contact_name' => null]);
+        $page = Livewire::test(ErpPartnerPool::class)->mountTableAction('importPartner', $row)
+            ->assertTableActionDataSet(['new_user_email' => 'bad', 'new_user_name' => '', 'attach_existing_user' => false]);
+        $page->setTableActionData(['source_batch_id' => $this->batch] + $this->input)
+            ->callMountedTableAction()->assertHasTableActionErrors(['new_user_email', 'new_user_name']);
+        $this->assertDatabaseCount('partners', 0);
+        $page->setTableActionData(['new_user_email' => 'fixed@example.invalid', 'new_user_name' => 'Fixed Contact'])
+            ->callMountedTableAction()->assertHasNoTableActionErrors();
+        $this->assertDatabaseHas('partner_users', ['email' => 'fixed@example.invalid', 'name' => 'Fixed Contact']);
+        $this->assertSame('bad', $row->fresh()->partner_email);
+        $this->assertNull($row->fresh()->contact_name);
+        $this->assertSame('bad', Partner::firstOrFail()->email, 'Repair applies to the new account only');
+    }
+
+    public function test_existing_email_requires_opt_in_then_only_the_selected_address_is_granted_for_each_role(): void
+    {
+        foreach ([PartnerUser::ROLE_PARTNER_ADMIN, PartnerUser::ROLE_ADDRESS_USER, PartnerUser::ROLE_SALES_REP] as $i => $role) {
+            $owner = Partner::create(['erp_partner_code' => 'OWNER'.$i, 'name' => 'Original partner']);
+            $ownAddress = PartnerAddress::create(['partner_id' => $owner->id, 'addrid' => 'OWN'.$i, 'name' => 'Original address']);
+            $account = PartnerUser::create(['partner_id' => $owner->id, 'role' => $role, 'name' => 'Existing Person',
+                'email' => 'link'.$i.'@example.invalid', 'password' => 'keep-password', 'active' => true]);
+            $account->addresses()->attach($ownAddress);
+            $before = $account->fresh()->getAttributes();
+            $row = $this->row(['erp_partner_code' => 'LINK'.$i, 'addrid' => 'LINK-ADDRESS'.$i, 'partner_email' => $account->email]);
+            try {
+                $this->import($row);
+                $this->fail('Existing email was linked without consent');
+            } catch (ValidationException $error) {
+                $this->assertArrayHasKey('new_user_email', $error->errors());
+            }
+            $this->assertDatabaseMissing('partners', ['erp_partner_code' => 'LINK'.$i]);
+            $result = $this->import($row, ['attach_existing_user' => true, 'new_user_name' => 'Ignored Name']);
+            $this->assertFalse($result['partner_user_created']);
+            $this->assertTrue($result['partner_user_linked']);
+            $this->assertContains('partner_user_address:'.$account->id, $result['created']);
+            $this->assertSame($before, $account->fresh()->getAttributes());
+            $this->assertTrue(Hash::check('keep-password', $account->fresh()->password));
+            $selected = PartnerAddress::findOrFail($result['address_id']);
+            $other = PartnerAddress::create(['partner_id' => $result['partner_id'], 'addrid' => 'UNSELECTED'.$i, 'name' => 'Other address']);
+            $this->assertTrue($account->fresh()->canAccessAddress($selected));
+            $this->assertTrue($account->fresh()->canAccessPartner($selected->partner));
+            $this->assertTrue($account->fresh()->canAccessAddress($ownAddress));
+            $this->assertFalse($account->fresh()->canAccessAddress($other));
+            $this->assertSame([], $this->import($row)['created'], 'Repeating an already-linked address must be idempotent');
+            $this->assertSame(1, $account->addresses()->count());
+            $this->assertSame(1, $account->additionalAddresses()->count());
+        }
+    }
+
+    public function test_duplicate_email_can_be_confirmed_and_linked_in_the_same_import_modal_after_error(): void
+    {
+        $owner = Partner::create(['erp_partner_code' => 'OWNER', 'name' => 'Original']);
+        $account = PartnerUser::create(['partner_id' => $owner->id, 'role' => PartnerUser::ROLE_PARTNER_ADMIN,
+            'name' => 'Existing user', 'email' => 'partner@example.invalid', 'password' => 'keep', 'active' => true]);
+        $row = $this->row();
+        $page = Livewire::test(ErpPartnerPool::class)->mountTableAction('importPartner', $row)
+            ->assertTableActionDataSet(['attach_existing_user' => false])
+            ->setTableActionData(['source_batch_id' => $this->batch] + $this->input)
+            ->callMountedTableAction()->assertHasTableActionErrors(['new_user_email']);
+        $this->assertDatabaseCount('partners', 1);
+        $page->setTableActionData(['attach_existing_user' => true])->callMountedTableAction()->assertHasNoTableActionErrors();
+        $this->assertDatabaseCount('partner_users', 1);
+        $this->assertSame([$row->addrid], $account->additionalAddresses()->pluck('addrid')->all());
+        $this->assertTrue(Hash::check('keep', $account->fresh()->password));
+    }
+
+    public function test_pool_grant_does_not_activate_a_partner_admins_old_ignored_foreign_address_assignment(): void
+    {
+        $owner = Partner::create(['erp_partner_code' => 'OWNER', 'name' => 'Original']);
+        $oldForeignPartner = Partner::create(['erp_partner_code' => 'OLD-FOREIGN', 'name' => 'Unrelated']);
+        $oldAddress = PartnerAddress::create(['partner_id' => $oldForeignPartner->id, 'addrid' => 'OLD-A', 'name' => 'Old assignment']);
+        $account = PartnerUser::create(['partner_id' => $owner->id, 'role' => PartnerUser::ROLE_PARTNER_ADMIN,
+            'name' => 'Existing user', 'email' => 'partner@example.invalid', 'password' => 'keep', 'active' => true]);
+        $account->addresses()->attach($oldAddress);
+        $this->assertFalse($account->canAccessAddress($oldAddress));
+        $result = $this->import($this->row(), ['attach_existing_user' => true]);
+        $this->assertTrue($account->fresh()->canAccessAddress(PartnerAddress::findOrFail($result['address_id'])));
+        $this->assertFalse($account->fresh()->canAccessAddress($oldAddress));
+        $this->assertFalse($account->fresh()->canAccessPartner($oldForeignPartner));
+        $this->assertSame([$oldAddress->id], $account->addresses()->pluck('partner_addresses.id')->all());
+    }
+
+    public function test_linking_requires_update_account_permission_and_never_activates_a_disabled_account(): void
+    {
+        $owner = Partner::create(['erp_partner_code' => 'OWNER', 'name' => 'Original']);
+        $account = PartnerUser::create(['partner_id' => $owner->id, 'role' => PartnerUser::ROLE_PARTNER_ADMIN,
+            'name' => 'Disabled user', 'email' => 'partner@example.invalid', 'password' => 'keep', 'active' => false]);
+        $operator = User::factory()->create();
+        foreach (['View:ErpPartnerPool', 'Import:PartnerPool', 'Create:Partner', 'Create:PartnerAddress', 'Create:PartnerUser'] as $name) {
+            $operator->givePermissionTo(Permission::findOrCreate($name, 'web'));
+        }
+        $this->actingAs($operator);
+        $row = $this->row();
+        try {
+            $this->import($row, ['attach_existing_user' => true]);
+            $this->fail('Update permission was bypassed');
+        } catch (AuthorizationException) {
+        }
+        $this->assertDatabaseCount('partner_addresses', 0);
+        $this->assertDatabaseCount('partner_user_address_grants', 0);
+        $operator->givePermissionTo(Permission::findOrCreate('Update:PartnerUser', 'web'));
+        $this->import($row, ['attach_existing_user' => true]);
+        $this->assertFalse($account->fresh()->active);
+        $this->assertDatabaseCount('partner_users', 1);
+        $this->assertDatabaseCount('partner_user_address_grants', 1);
+    }
+
+    public function test_partner_admins_additional_address_link_is_visible_and_can_be_revoked_without_changing_owner(): void
+    {
+        $owner = Partner::create(['erp_partner_code' => 'OWNER', 'name' => 'Original']);
+        $account = PartnerUser::create(['partner_id' => $owner->id, 'role' => PartnerUser::ROLE_PARTNER_ADMIN,
+            'name' => 'Existing user', 'email' => 'partner@example.invalid', 'password' => 'keep', 'active' => true]);
+        $result = $this->import($this->row(), ['attach_existing_user' => true]);
+        $page = Livewire::test(EditPartnerUser::class, ['record' => $account->id])->assertSuccessful()
+            ->assertFormSet(['additionalAddresses' => [$result['address_id']]]);
+        $page->fillForm(['additionalAddresses' => []])->call('save')->assertHasNoFormErrors();
+        $this->assertSame($owner->id, $account->fresh()->partner_id);
+        $this->assertFalse($account->fresh()->canAccessAddress(PartnerAddress::findOrFail($result['address_id'])));
+        $this->assertDatabaseCount('partner_users', 1);
     }
 
     public function test_an_address_owned_by_another_partner_is_not_moved_or_duplicated(): void

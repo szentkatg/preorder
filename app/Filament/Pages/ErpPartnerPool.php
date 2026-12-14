@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Support\Actions\UpdateAddressBrandsFromPoolAction;
 use App\Filament\Support\Actions\UpdateAddressOrderTypesFromPoolAction;
 use App\Filament\Support\Actions\UpdatePartnerPoolSalesRepresentativesAction;
 use App\Filament\Support\AdminResourceTable;
@@ -15,6 +16,7 @@ use App\Models\Partner;
 use App\Models\PartnerAddress;
 use App\Models\PartnerPool;
 use App\Models\PartnerPoolSyncState;
+use App\Models\PartnerUser;
 use App\Models\PriceList;
 use App\Models\Supplier;
 use App\Services\Imports\PartnerPoolImporter;
@@ -41,6 +43,7 @@ use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 
 class ErpPartnerPool extends Page implements HasTable
@@ -81,7 +84,7 @@ class ErpPartnerPool extends Page implements HasTable
 
     public function table(Table $table): Table
     {
-        $table->query(PartnerPool::currentSnapshot()->withSalesRepresentativeName()->with(['customer', 'supplier']))
+        $table->query(PartnerPool::currentSnapshot()->withSalesRepresentativeName()->with(['customer' => fn ($query) => $query->withCount('users'), 'supplier']))
             ->columns([
                 TextColumn::make('erp_partner_code')->label('ERP partnerkód')->searchable()->sortable(),
                 TextColumn::make('partner_name')->label('Partner')->searchable()->sortable(),
@@ -117,6 +120,22 @@ class ErpPartnerPool extends Page implements HasTable
             ->filters([
                 SelectFilter::make('partner_type')->label('Partnertípus')->multiple()
                     ->options(['customer' => 'Vevő', 'supplier' => 'Beszállító', 'both' => 'Mindkettő']),
+                SelectFilter::make('sales_rep_erp_partner_code')->label('Területi képviselő')->multiple()->searchable()
+                    ->options(fn (): array => PartnerPool::currentSnapshot()
+                        ->select('sales_rep_erp_partner_code')
+                        ->selectSub(PartnerPool::salesRepresentativeNameQuery(), 'sales_representative_name')
+                        ->whereNotNull('sales_rep_erp_partner_code')->whereRaw("TRIM(sales_rep_erp_partner_code) <> ''")
+                        ->distinct()->orderBy('sales_rep_erp_partner_code')->get()
+                        ->mapWithKeys(fn (PartnerPool $row): array => [$row->sales_rep_erp_partner_code => $row->sales_rep_erp_partner_code
+                            .(filled($row->sales_representative_name) ? ' — '.$row->sales_representative_name : '')])->all()),
+                TernaryFilter::make('in_customer_master')->label('Vevőtörzsben')->placeholder('Mindegy')
+                    ->trueLabel('Már szerepel')->falseLabel('Még nincs')
+                    ->queries(true: fn (Builder $query): Builder => $query->whereHas('customer'),
+                        false: fn (Builder $query): Builder => $query->whereDoesntHave('customer')),
+                TernaryFilter::make('in_supplier_master')->label('Beszállítótörzsben')->placeholder('Mindegy')
+                    ->trueLabel('Már szerepel')->falseLabel('Még nincs')
+                    ->queries(true: fn (Builder $query): Builder => $query->whereHas('supplier'),
+                        false: fn (Builder $query): Builder => $query->whereDoesntHave('supplier')),
                 TernaryFilter::make('is_default')->label('Alapértelmezett cím'),
                 TernaryFilter::make('partner_active')->label('Partner aktív'),
                 TernaryFilter::make('address_active')->label('Cím aktív'),
@@ -127,6 +146,7 @@ class ErpPartnerPool extends Page implements HasTable
             ->toolbarActions([BulkActionGroup::make([
                 UpdatePartnerPoolSalesRepresentativesAction::make(),
                 UpdateAddressOrderTypesFromPoolAction::make(fromPool: true),
+                UpdateAddressBrandsFromPoolAction::make(),
             ])])
             ->reorderableColumns()
             ->headerActions([Action::make('refreshPool')->label('Lista frissítése')->icon('heroicon-o-arrow-path')
@@ -154,12 +174,13 @@ class ErpPartnerPool extends Page implements HasTable
     protected function importAction(): Action
     {
         $customer = fn (Get $get): bool => in_array($get('target_type'), ['customer', 'both'], true);
+        $accountNeeded = fn (Get $get, PartnerPool $record): bool => $customer($get) && $this->needsPartnerAccount($record);
 
         return Action::make('importPartner')->label('Átvétel')->icon('heroicon-o-arrow-down-on-square')
             ->visible(fn (PartnerPool $record): bool => Gate::allows('Import:PartnerPool') && $record->partner_active
                 && ($record->addrid === null || $record->address_active) && $this->allowedTargets($record) !== [])
             ->modalHeading('ERP-partner átvétele')->modalWidth(Width::FiveExtraLarge)
-            ->modalDescription('A kijelölt cím és a partner vehető át. Meglévő törzsadatot és jogosultságot nem írunk felül; partnerfelhasználót nem hozunk létre. Beszállítónál ennek a sornak a címkódját és országát használjuk.')
+            ->modalDescription('A kijelölt cím és a partner vehető át. Meglévő adatot és felhasználót nem írunk felül. Vevőnél, ha még nincs felhasználó, az alább javítható e-maillel és névvel aktív partner admin készül aa11 kezdőjelszóval (Create:PartnerUser jog). Meglévő fiók csak külön jóváhagyással csatolható a kijelölt címhez (Update:PartnerUser jog). Beszállítónál ennek a sornak a címkódját és országát használjuk.')
             ->modalSubmitActionLabel('Átvétel jóváhagyása')->modalCancelActionLabel('Mégse')
             ->fillForm(function (PartnerPool $record): array {
                 $targets = $this->allowedTargets($record);
@@ -201,12 +222,36 @@ class ErpPartnerPool extends Page implements HasTable
                         ->searchable()->helperText('Üresen a címhez nem lehet új partneroldali rendelést létrehozni.'),
                     Toggle::make('allow_assortment_ordering')->label('Gyűjtős rendelés engedélyezett')->default(false),
                 ]),
+                Section::make('Partnerfelhasználó')->visible($customer)->columns(2)
+                    ->description('A poolból előre kitöltött adatok itt javíthatók, de a poolt és a meglévő törzsadatokat nem írjuk át. Meglévő saját vagy az adott címhez már csatolt felhasználónál nincs új fiók és nincs jelszócsere.')
+                    ->schema([
+                        TextInput::make('new_user_email')->label('Új vagy csatolandó felhasználó e-mail címe')->email()->maxLength(255)
+                            ->required($accountNeeded)->disabled(fn (Get $get, PartnerPool $record): bool => ! $accountNeeded($get, $record)),
+                        TextInput::make('new_user_name')->label('Új felhasználó neve (kapcsolattartó)')->maxLength(255)
+                            ->required(fn (Get $get, PartnerPool $record): bool => $accountNeeded($get, $record) && ! $get('attach_existing_user'))
+                            ->disabled(fn (Get $get, PartnerPool $record): bool => ! $accountNeeded($get, $record))
+                            ->helperText('Csatolásnál a meglévő fiók neve és jelszava megmarad.'),
+                        Toggle::make('attach_existing_user')->label('Ha az e-mail címmel már létezik fiók, csatolja a kijelölt címhez')
+                            ->default(false)->live()->columnSpanFull()
+                            ->visible(fn (): bool => Gate::allows('update', PartnerUser::class))
+                            ->disabled(fn (Get $get, PartnerPool $record): bool => ! $accountNeeded($get, $record))
+                            ->helperText('Csak az átvett címhez ad hozzáférést. A saját partner, a szerepkör, a név, a jelszó és az aktív állapot változatlan. Nem engedélyezi a partner többi vagy későbbi címét.'),
+                    ]),
             ])
             ->action(function (PartnerPool $record, array $data): void {
                 abort_unless(static::canAccess(), 403);
-                $result = app(PartnerPoolImporter::class)->import($record->id, $data['source_batch_id'], $data);
+                try {
+                    $result = app(PartnerPoolImporter::class)->import($record->id, $data['source_batch_id'], $data);
+                } catch (ValidationException $exception) {
+                    $path = $this->getSchema($this->getMountedActionSchemaName())->getStatePath();
+                    throw ValidationException::withMessages(collect($exception->errors())
+                        ->mapWithKeys(fn ($messages, $field) => [$path.'.'.$field => $messages])->all());
+                }
                 Notification::make()->success()->title($result['created'] ? 'Partner átvétele kész' : 'A kiválasztott törzsadatok már léteznek')
-                    ->body('Létrehozott rekordok: '.count($result['created']).'. A meglévő adatok változatlanok maradtak.')->send();
+                    ->body('Létrehozott rekordok: '.count($result['created']).'. A meglévő adatok változatlanok maradtak.'
+                        .($result['partner_user_created'] ? ' Új partnerfelhasználó is létrejött a megadott e-mail címmel.' : '')
+                        .($result['partner_user_linked'] ? ' A meglévő fiók hozzáférést kapott kizárólag az átvett címhez; a fiók adatai változatlanok.' : '')
+                        .($result['partner_user_linked'] && ! $result['partner_user_active'] ? ' A csatolt fiók továbbra is inaktív.' : ''))->send();
                 AdminResourceTable::refreshPreservingState($this);
             });
     }
@@ -214,7 +259,8 @@ class ErpPartnerPool extends Page implements HasTable
     protected function allowedTargets(PartnerPool $row): array
     {
         $options = [];
-        if ($row->permits('customer') && Gate::allows('create', Partner::class) && Gate::allows('create', PartnerAddress::class)) {
+        if ($row->permits('customer') && Gate::allows('create', Partner::class) && Gate::allows('create', PartnerAddress::class)
+            && (Gate::allows('create', PartnerUser::class) || Gate::allows('update', PartnerUser::class) || ! $this->needsPartnerAccount($row))) {
             $options['customer'] = 'Vevő';
         }
         if ($row->permits('supplier') && Gate::allows('create', Supplier::class)) {
@@ -225,5 +271,18 @@ class ErpPartnerPool extends Page implements HasTable
         }
 
         return $options;
+    }
+
+    private function needsPartnerAccount(PartnerPool $row): bool
+    {
+        $partner = $row->customer;
+        if (! $partner) {
+            return true;
+        }
+        if (($partner->users_count ?? $partner->users()->count()) > 0) {
+            return false;
+        }
+
+        return ! PartnerAddress::where('partner_id', $partner->id)->where('addrid', $row->addrid)->whereHas('additionalUsers')->exists();
     }
 }

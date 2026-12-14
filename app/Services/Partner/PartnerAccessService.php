@@ -15,16 +15,17 @@ class PartnerAccessService
         $query = Partner::query();
 
         if ($user->role === PartnerUser::ROLE_PARTNER_ADMIN) {
-            return $query->whereKey($user->partner_id);
+            return $query->where(fn (Builder $query) => $query->whereKey($user->partner_id)
+                ->orWhereIn('partners.id', $user->additionalAddresses()->select('partner_addresses.partner_id')));
         }
 
         if ($user->role === PartnerUser::ROLE_ADDRESS_USER) {
-            return $query->whereIn(
+            return $query->where(fn (Builder $query) => $query->whereIn(
                 'partners.id',
                 $user->addresses()
                     ->select('partner_addresses.partner_id')
                     ->distinct()
-            );
+            )->orWhereIn('partners.id', $user->additionalAddresses()->select('partner_addresses.partner_id')));
         }
 
         if ($user->role === PartnerUser::ROLE_SALES_REP) {
@@ -44,7 +45,7 @@ class PartnerAccessService
                         'partners.id',
                         $this->representedPartnersQuery($user)
                             ->select('partners.id')
-                    );
+                    )->orWhereIn('partners.id', $user->additionalAddresses()->select('partner_addresses.partner_id'));
             });
         }
 
@@ -56,14 +57,15 @@ class PartnerAccessService
         $query = PartnerAddress::query();
 
         if ($user->role === PartnerUser::ROLE_PARTNER_ADMIN) {
-            return $query->where('partner_addresses.partner_id', $user->partner_id);
+            return $query->where(fn (Builder $query) => $query->where('partner_addresses.partner_id', $user->partner_id)
+                ->orWhereIn('partner_addresses.id', $user->additionalAddresses()->select('partner_addresses.id')));
         }
 
         if ($user->role === PartnerUser::ROLE_ADDRESS_USER) {
-            return $query->whereIn(
+            return $query->where(fn (Builder $query) => $query->whereIn(
                 'partner_addresses.id',
                 $user->addresses()->select('partner_addresses.id')
-            );
+            )->orWhereIn('partner_addresses.id', $user->additionalAddresses()->select('partner_addresses.id')));
         }
 
         if ($user->role === PartnerUser::ROLE_SALES_REP) {
@@ -81,7 +83,7 @@ class PartnerAccessService
                         'partner_addresses.partner_id',
                         $this->representedPartnersQuery($user)
                             ->select('partners.id')
-                    );
+                    )->orWhereIn('partner_addresses.id', $user->additionalAddresses()->select('partner_addresses.id'));
             });
         }
 

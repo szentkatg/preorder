@@ -8,7 +8,55 @@ A szinkron kizárólag a `partnerpool` és `partnerpool_sync_state` táblát mó
 
 Az adminmenüben: **Törzsadatok → ERP-partnerpool**. A listában a felhasználó kiválasztja a kívánt címsort, majd az **Átvétel** műveletet. Vevőnél az adott partner és az adott cím, beszállítónál az adott partnerhez tartozó egyetlen beszállítói rekord készül el. Más címek nem kerülnek be automatikusan. Egy partner több címét külön-külön lehet átvenni. Beszállítónál a kiválasztott sor címkódját és országát használjuk; az Alapcím oszlop segít a választásban.
 
-Az **Átvétel** művelet meglévő törzsadatot és címjogosultságot soha nem ír felül. Új címet meglévő partnerhez is fel lehet venni. Más partnerhez tartozó, azonos `addrid` esetén az átvétel hibával leáll; nem mozgatunk címet és nem hozunk létre globálisan ütköző címkódot. Partnerportál-felhasználó, jelszó, e-mail-értesítés nem készül automatikusan. Az átvétel a `partnerpool_import_logs` táblába naplózódik a végrehajtóval és a forráspillanatkép azonosítójával, teljes kapcsolattartói adattartalom másolása nélkül.
+A szűrőpanelen a **Területi képviselő** mezőben több képviselő is kijelölhető,
+kóddal és névvel. A választék az aktuális pool képviselőkódjaiból áll; a név
+ugyanebből a pillanatképből, ennek hiányában a vevőtörzsből származik.
+A **Vevőtörzsben** és **Beszállítótörzsben** szűrők külön-külön állíthatók
+**Mindegy / Már szerepel / Még nincs** értékre. Mindkettőnél a „Még nincs”
+választás az egyik törzsben sem szereplő partnereket mutatja. A vizsgálat ERP
+partnerkód alapján történik, nem címenként; az inaktív törzsrekord is meglévőnek
+számít. A szűrők a partnertípussal és a képviselőkkel együtt is használhatók.
+
+Az **Átvétel** művelet meglévő törzsadatot és címjogosultságot soha nem ír felül. Új címet meglévő partnerhez is fel lehet venni. Más partnerhez tartozó, azonos `addrid` esetén az átvétel hibával leáll; nem mozgatunk címet és nem hozunk létre globálisan ütköző címkódot. Az átvétel a `partnerpool_import_logs` táblába naplózódik a végrehajtóval és a forráspillanatkép azonosítójával, teljes kapcsolattartói adattartalom másolása nélkül.
+
+### Partnerfelhasználó létrehozása vagy meglévő fiók csatolása
+
+Vevő átvételekor, ha a partnernek még nincs saját felhasználója, és az átvett
+címhez sincs már csatolt felhasználó, a művelet új, aktív `partner_admin` fiókot
+hoz létre. Az e-mail a pool partner e-mail címe, a név a kapcsolattartó neve;
+mindkettő szerkeszthető az átvételi ablakban. A helyi javítás csak az új fiókra
+vonatkozik: nem módosítja az ERP-t, a poolt vagy a meglévő partneradatokat.
+A kezdőjelszó `aa11`, az adatbázisba csak hash kerül. Ez gyenge, közös
+kezdőjelszó, ezért használatba vételkor javasolt megváltoztatni. E-mail-értesítés
+nem készül automatikusan. A meglévő, akár inaktív saját fiók megmarad;
+ismételt átvétel nem hoz létre másolatot és nem állítja vissza a jelszavát.
+
+Ha az e-maillel már másik partnerhez tartozó fiók létezik, alapból hibával megáll
+az átvétel. Az e-mail helyben javítható, vagy külön bejelölhető a **meglévő fiók
+csatolása a kijelölt címhez**. Ez kizárólag az éppen átvett címhez ad hozzáférést
+a külön `partner_user_address_grants` kapcsolaton keresztül. Nem írja át a fiók saját
+partnerét, nevét, e-mail címét, szerepkörét, aktív állapotát vagy jelszavát,
+és nem ad hozzáférést az átvett partner többi vagy későbbi címéhez. A partner
+admin továbbra is eléri saját partnerének összes címét; a más partnerhez külön
+csatolt címek ettől független, egyedi hozzáférések. E címen csak az elérhető
+címek árlistái választhatók a megosztáshoz. A kapcsolatok az admin
+Partner Users adatlap **Poolból csatolt további címek** mezőjében megtekinthetők
+és visszavonhatók.
+
+Új fiókhoz `Create:PartnerUser`, csatoláshoz `Update:PartnerUser` kell a meglévő
+pool- és törzsátvételi jogokon felül. A szerver mentéskor újra ellenőriz.
+Beszállító-only átvétel nem hoz létre vagy csatol partnerfiókot. Hiányzó/hibás
+e-mail, új fióknál hiányzó név, megerősítés nélküli e-mail-ütközés vagy
+jogosultsági hiba a teljes átvételt visszagörgeti. A pool sora megmarad, az
+ablakban javítás után újra jóváhagyható az átvétel. Csatolásnál a napló
+`created_records` listájában `partner_user_address:<felhasználóazonosító>`
+jelenik meg a kiválasztott partner/cím mellett. Meglévő jelszó soha nem kerül a
+naplóba. A `2026_12_14_150000_create_partner_user_address_grants_table` migráció
+üres kapcsolótáblát hoz létre; a korábbi hozzárendeléseket nem alakítja át,
+így nem lépnek életbe korábban figyelmen kívül hagyott címjogok. A telepítés
+külön ellenőrzött séma-előkészítést igényel, nem fut le rutin kódfrissítésként.
+NAS-/teszttelepítéskor a stabil telepítő `-PreparePartnerAddressGrants` kapcsolója
+szükséges; a pontos lépések a `docs/preorder-deployment.md` fájlban találhatók.
 
 ## Kijelölt partnerek területi képviselőjének frissítése
 
@@ -50,6 +98,27 @@ git pull --ff-only
 
 Ehhez az új csoportos művelethez nincs új migráció, `composer install`, `npm run build` vagy feltöltendő fájl. Normál szerepkörnél a fenti meglévő három jogosultságot szükség szerint engedélyezni kell.
 
+## Kijelölt címek rendelhető márkáinak frissítése
+
+Az ERP-partnerpool **Csoportos műveletek → Rendelhető márkák frissítése**
+művelete a kijelölt poolsorokhoz tartozó, már létező vevőcímek engedélyezett
+márkáit a pool `brand_codes` listájára cseréli. Nem hozzáfűzés: a listából
+kikerült márkák engedélyét eltávolítja. A párosítás ERP partnerkód és címkód
+alapján történik, a vezető nullák megtartásával. Más cím, adat, felhasználó és
+meglévő rendelés nem változik; hiányzó helyi partnert/címet nem hoz létre.
+
+Külön megerősítés szükséges. A szűrés szerinti összes kijelölése és a kijelölésből
+kivett sorok is érvényesülnek. Hiányzó helyi cím, üres/hiányzó márkalista,
+inaktív vagy nem vevői forrás esetén a sort kihagyja, a meglévő márkák
+megmaradnak. Ismeretlen, inaktív vagy nem egyértelmű márkakód, hibás márkatömb,
+nem egyértelmű cím/poolsor, megváltozott pillanatkép vagy kijelölés esetén
+a teljes művelet módosítás nélkül leáll. Siker után összesíti a frissített,
+változatlan és kihagyott sorokat, és megőrzi a lista szűrését/görgetési állapotát.
+
+A meglévő `View:ErpPartnerPool`, `Import:PartnerPool`, `ViewAny:PartnerAddress`
+és `Update:PartnerAddress` jogok szükségesek; a szerver mentéskor újra ellenőriz.
+Ehhez a művelethez nincs új migráció vagy frontendbuild.
+
 ## Adatbázis és jogosultságok
 
 Új migrációk:
@@ -57,7 +126,7 @@ Ehhez az új csoportos művelethez nincs új migráció, `composer install`, `np
 - `2026_11_10_090000_create_partnerpool_tables.php`: pool, publikált pillanatkép állapota, átvételi napló.
 - `2026_11_10_090100_add_partnerpool_permissions.php`: `View:ErpPartnerPool`, `Import:PartnerPool`.
 
-A felhasználói szerepkörnek az oldal megtekintési joga és az `Import:PartnerPool` jog kell. Vevő átvételéhez ezen felül `Create:Partner` és `Create:PartnerAddress`, beszállítóhoz `Create:Supplier` szükséges. A migráció nem oszt új jogot meglévő normál szerepkörnek; a super_admin meglévő szabálya működik.
+A felhasználói szerepkörnek az oldal megtekintési joga és az `Import:PartnerPool` jog kell. Vevő átvételéhez ezen felül `Create:Partner` és `Create:PartnerAddress`, beszállítóhoz `Create:Supplier` szükséges. Ha új fiók kell, `Create:PartnerUser`; meglévő fiók címhez csatolásához `Update:PartnerUser` is szükséges. A migráció nem oszt új jogot meglévő normál szerepkörnek; a super_admin meglévő szabálya működik.
 
 A szinkron saját MySQL-felhasználót kapjon. Szükséges táblaszintű jogok:
 

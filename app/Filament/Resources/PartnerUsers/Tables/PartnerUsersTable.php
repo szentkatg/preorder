@@ -51,6 +51,11 @@ class PartnerUsersTable
                     ->counts('addresses')
                     ->sortable(),
 
+                TextColumn::make('additional_addresses_count')
+                    ->label('Poolból csatolt címek')
+                    ->counts('additionalAddresses')
+                    ->sortable(),
+
                 TextColumn::make('partners_count')
                     ->label('Partner / képviselő kijelölések')
                     ->tooltip('A közvetlen kijelölések száma; a képviselőn keresztül automatikusan elérhető teljes partnerkört nem kell külön hozzárendelni.')

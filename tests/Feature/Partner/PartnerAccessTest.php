@@ -379,6 +379,13 @@ class PartnerAccessTest extends TestCase
             $table->timestamps();
         });
 
+        Schema::create('partner_user_address_grants', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('partner_user_id');
+            $table->unsignedBigInteger('partner_address_id');
+            $table->timestamps();
+        });
+
         Schema::create('seasons', function (Blueprint $table): void {
             $table->id();
             $table->string('name');

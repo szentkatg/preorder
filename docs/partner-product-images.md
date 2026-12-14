@@ -16,8 +16,13 @@ rendelés zárolását. A terméknek mindkét esetben aktívnak, partneroldalon 
 és a rendelés szezonjához, márkájához és rendelőlaptípusához tartozónak kell lennie.
 A válasz privát, nem gyorsítótárazható; nem írja a rendelést vagy a megosztást.
 
-A katalógusoldal az első csoport. Utána az aktív termékfotók színazonosítónként
-csoportosulnak. A színcsoportok sorrendje a legelső képük meglévő képsorrendjét
+Asztali nézetben a katalógusoldal nagy méretben bal oldalt, a színenként
+csoportosított fotók jobbra jelennek meg. Legfeljebb négy szín két sorba,
+több szín három sorba kerül; egyetlen szín egy sorba. Egy szín képei egymás
+mellett maradnak. A katalógus a fotók esetleges görgetése közben is látható.
+Katalógusoldal nélkül a fotók a teljes szélességet használják. Mobilon a
+katalógusoldal felül, a színcsoportok alatta, görgethetően helyezkednek el.
+A színcsoportok sorrendje a legelső képük meglévő képsorrendjét
 követi; egy színen belül a képsorrend, egyezéskor az azonosító dönt. A szín
 nélküli általános modellképek külön csoportba kerülnek. A képfájlok és adatbázisbeli
 sorrendértékek nem változnak.

@@ -56,6 +56,11 @@ class PartnerAddress extends Model
         return $this->belongsToMany(Brand::class, 'partner_address_brand');
     }
 
+    public function additionalUsers(): BelongsToMany
+    {
+        return $this->belongsToMany(PartnerUser::class, 'partner_user_address_grants', 'partner_address_id', 'partner_user_id')->withTimestamps();
+    }
+
     public function orderSheetTypes(): BelongsToMany
     {
         return $this->belongsToMany(OrderSheetType::class, 'partner_address_order_sheet_type');

@@ -234,6 +234,53 @@ class PreorderDeploymentSafetyTest extends TestCase
             file_get_contents($root.'/app/Services/Orders/OrderReferenceNumbers.php')."\n");
     }
 
+    public function test_address_grants_require_the_exact_pinned_migration_and_explicit_flag(): void
+    {
+        $path = preorderAddressGrantsMigrationPath();
+        preorderAddressGrantsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.$path));
+        preorderReleaseCheckPaths([$path], prepareAddressGrants: true);
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([$path]);
+    }
+
+    public function test_address_grants_reject_changed_migration_content(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderAddressGrantsMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderAddressGrantsMigrationPath())."\n");
+    }
+
+    public function test_address_grants_cannot_allow_another_migration(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([preorderColumnPresetsMigrationPath()], prepareAddressGrants: true);
+    }
+
+    public function test_address_grants_preparation_cannot_be_combined_with_other_preparations(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderReleaseCheckPaths([], prepareReferences: true, prepareAddressGrants: true);
+    }
+
+    public function test_address_grants_allow_only_one_migration_and_no_new_permissions(): void
+    {
+        preorderAddressGrantsAddedRows('permissions', [['id' => 1]], [1], 42);
+        preorderAddressGrantsAddedRows('migrations', [['id' => 2, 'migration' => basename(preorderAddressGrantsMigrationPath(), '.php'), 'batch' => 42]], [1], 42);
+        $this->expectException(DomainException::class);
+        preorderAddressGrantsAddedRows('permissions', [['id' => 2, 'name' => 'Unexpected']], [1], 42);
+    }
+
+    public function test_address_grants_reject_a_different_migration_name(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderAddressGrantsAddedRows('migrations', [['id' => 2, 'migration' => 'unreviewed', 'batch' => 42]], [], 42);
+    }
+
+    public function test_address_grants_reject_a_different_migration_batch(): void
+    {
+        $this->expectException(DomainException::class);
+        preorderAddressGrantsAddedRows('migrations', [['id' => 2, 'migration' => basename(preorderAddressGrantsMigrationPath(), '.php'), 'batch' => 43]], [], 42);
+    }
+
     public function test_reference_preparation_is_isolated_and_not_a_generic_migration_bypass(): void
     {
         $this->expectException(DomainException::class);

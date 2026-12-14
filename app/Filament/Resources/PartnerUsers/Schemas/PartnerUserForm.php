@@ -111,6 +111,15 @@ class PartnerUserForm
                     ], true))
                     ->helperText('Cím felhasználónál kötelező megadni, mely címekhez férhet hozzá.'),
 
+                Select::make('additionalAddresses')
+                    ->label('Poolból csatolt további címek')
+                    ->relationship('additionalAddresses', 'addrid',
+                        modifyQueryUsing: fn ($query, ?PartnerUser $record) => $query
+                            ->whereHas('additionalUsers', fn ($query) => $query->whereKey($record?->id ?? 0))->orderBy('addrid'))
+                    ->getOptionLabelFromRecordUsing(fn (PartnerAddress $record): string => $record->partner?->erp_partner_code.' — '.$record->addrid.' — '.$record->name)
+                    ->multiple()->searchable()->preload()->visible(fn (?PartnerUser $record): bool => $record !== null)
+                    ->helperText('Csak a felsorolt címekre érvényes, nem a teljes partnerre. Eltávolítás és Mentés után a külön hozzáférés megszűnik. Új csatolás az ERP-partnerpool Átvétel ablakában hagyható jóvá; a saját partner és a korábbi képviselői beállítások változatlanok.'),
+
                 Select::make('partners')
                     ->label('Engedélyezett partnerek és képviselői partnerkörök')
                     ->hintAction(
@@ -118,13 +127,11 @@ class PartnerUserForm
                             ->label('Összes hozzárendelés törlése')
                             ->icon('heroicon-o-trash')
                             ->color('danger')
-                            ->visible(fn (Get $get, string $operation): bool =>
-                                in_array($operation, ['create', 'edit'], true)
+                            ->visible(fn (Get $get, string $operation): bool => in_array($operation, ['create', 'edit'], true)
                                 && $get('role') === PartnerUser::ROLE_SALES_REP)
                             ->requiresConfirmation()
                             ->modalHeading('Összes partner-hozzárendelés törlése?')
-                            ->modalDescription(fn (Get $get): string =>
-                                'Az összes ('.count((array) $get('partners')).' db) közvetlen partner- és képviselői partnerkör-kijelölést eltávolítod erről az adatlapról. '
+                            ->modalDescription(fn (Get $get): string => 'Az összes ('.count((array) $get('partners')).' db) közvetlen partner- és képviselői partnerkör-kijelölést eltávolítod erről az adatlapról. '
                                 .'A törlés csak a Mentés gombbal válik véglegessé. A partnertörzs, a saját partner és a címhozzárendelések nem változnak; az ezekből eredő hozzáférés megmaradhat.')
                             ->modalSubmitActionLabel('Összes kijelölés törlése')
                             ->modalCancelActionLabel('Mégse')
@@ -135,8 +142,7 @@ class PartnerUserForm
                         titleAttribute: 'name',
                         modifyQueryUsing: fn ($query) => $query->withCount('representedPartners')->orderBy('name')
                     )
-                    ->getOptionLabelFromRecordUsing(fn (Partner $record): string =>
-                        (filled($record->erp_partner_code) ? $record->erp_partner_code.' - '.$record->name : $record->name)
+                    ->getOptionLabelFromRecordUsing(fn (Partner $record): string => (filled($record->erp_partner_code) ? $record->erp_partner_code.' - '.$record->name : $record->name)
                         .(filled($record->erp_partner_code) && ($record->represented_partners_count ?? 0) > 0
                             ? ' — teljes partnerkör ('.$record->represented_partners_count.' partner)' : ''))
                     ->multiple()

@@ -440,9 +440,32 @@ function preorderCatalogGuardsProbe(PDO $db): void
     }
 }
 
-function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false, bool $prepareReferences = false): void
+function preorderAddressGrantsMigrationPath(): string
 {
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences <= 1, 'Only one schema preparation is supported');
+    return 'database/migrations/2026_12_14_150000_create_partner_user_address_grants_table.php';
+}
+
+function preorderAddressGrantsMigrationValidate(string $contents): void
+{
+    syncGuard(hash('sha256', str_replace("\r\n", "\n", $contents)) === '0e1c16895601f56e534e0420dad415f69906528b5e25ef1348fab6d42dd9b729', 'Reviewed address-grant migration changed');
+}
+
+function preorderAddressGrantsAddedRows(string $table, array $rows, array $existingIds, int $batch): void
+{
+    syncGuard(in_array($table, ['permissions', 'migrations'], true), 'Unsupported address-grant migration table');
+    $existingIds = array_map('strval', $existingIds);
+    $added = array_values(array_filter($rows, static fn ($row) => ! in_array((string) $row['id'], $existingIds, true)));
+    if ($table === 'permissions') {
+        syncGuard($added === [], 'Address grants must not add permissions');
+    } else {
+        syncGuard(count($added) === 1 && $added[0]['migration'] === basename(preorderAddressGrantsMigrationPath(), '.php')
+            && (int) $added[0]['batch'] === $batch, 'Unexpected address-grant migration addition');
+    }
+}
+
+function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false, bool $prepareReferences = false, bool $prepareAddressGrants = false): void
+{
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences + (int) $prepareAddressGrants <= 1, 'Only one schema preparation is supported');
     foreach ($paths as $path) {
         syncGuard(is_string($path) && $path !== '' && ! str_contains($path, "\n"), 'Invalid changed path');
         if ($prepareOrderStatusAudit && $path === preorderAuditMigrationPath()) {
@@ -461,6 +484,9 @@ function preorderReleaseCheckPaths(array $paths, bool $prepareOrderStatusAudit =
             continue;
         }
         if ($prepareReferences && $path === preorderReferencesMigrationPath()) {
+            continue;
+        }
+        if ($prepareAddressGrants && $path === preorderAddressGrantsMigrationPath()) {
             continue;
         }
         syncGuard(! preg_match('~^(?:\.env(?:$|\.)|public/(?:\.htaccess|error_log)$|composer\.(?:json|lock)$|package(?:-lock)?\.json$|yarn\.lock$|pnpm-lock\.|vite\.config\.|resources/(?:js|css)/|database/migrations/|infrastructure/(?:docker/|compose\.|docker-compose)|docker-compose|\.github/workflows/|\.gitmodules$|\.codex/|\.agents/)~', $path),
@@ -489,7 +515,8 @@ try {
     $prepareCatalogGuards = '__PREPARE_CATALOG_DELETION_GUARDS__' === '1';
     $prepareErpApi = '__PREPARE_ERP_ORDER_API__' === '1';
     $prepareReferences = '__PREPARE_ORDER_REFERENCE_NUMBERS__' === '1';
-    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences <= 1, 'Only one schema preparation is supported');
+    $prepareAddressGrants = '__PREPARE_PARTNER_ADDRESS_GRANTS__' === '1';
+    syncGuard((int) $prepareOrderStatusAudit + (int) $prepareCatalog + (int) $prepareColumnPresets + (int) $prepareCatalogGuards + (int) $prepareErpApi + (int) $prepareReferences + (int) $prepareAddressGrants <= 1, 'Only one schema preparation is supported');
     $spec = preorderReleaseTarget($target);
     $nas = $target === 'Nas';
     $root = $spec['root'];
@@ -584,6 +611,15 @@ try {
         syncGuard($head === $expected && ! $app->isDownForMaintenance() && $pending === [], 'Installed version, maintenance or migrations not ready');
         config(['session.driver' => 'array', 'cache.default' => 'array']);
         $checks = [];
+        if ($prepareAddressGrants) {
+            $db->query('SELECT id, partner_user_id, partner_address_id, created_at, updated_at FROM partner_user_address_grants LIMIT 0')->closeCursor();
+            if ($user = \App\Models\PartnerUser::first()) {
+                $user->accessiblePartnersQuery()->exists();
+                $user->accessibleAddressesQuery()->exists();
+                $user->additionalAddresses()->exists();
+            }
+            $checks[] = ['partner_address_grants_schema_and_queries' => true];
+        }
         if ($prepareOrderStatusAudit) {
             $db->query('SELECT id, order_id, event, occurred_at, email_status FROM order_status_logs LIMIT 0')->closeCursor();
             syncGuard((int) $db->query("SELECT COUNT(*) FROM permissions WHERE name='View:OrderStatusHistory' AND guard_name='web'")->fetchColumn() === 1, 'Audit permission missing');
@@ -656,7 +692,7 @@ try {
         syncRead(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/'.$spec['branch']], $root);
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Published target changed');
         $changes = array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root))));
-        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences);
+        preorderReleaseCheckPaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants);
         $prepareAudit = $prepareOrderStatusAudit && in_array(preorderAuditMigrationPath(), $changes, true);
         $migrationPreparation = null;
         if ($prepareAudit) {
@@ -710,6 +746,13 @@ try {
             preorderReferencesSourceValidate(syncRead(['git', 'show', $expected.':'.preorderReferencesMigrationPath()], $root)."\n",
                 syncRead(['git', 'show', $expected.':app/Services/Orders/OrderReferenceNumbers.php'], $root)."\n");
             $migrationPreparation = ['kind' => 'order-reference-numbers'];
+        }
+        if ($prepareAddressGrants && in_array(preorderAddressGrantsMigrationPath(), $changes, true)) {
+            syncGuard($migrationPreparation === null, 'Only one schema preparation is supported');
+            preorderAddressGrantsMigrationValidate(syncRead(['git', 'show', $expected.':'.preorderAddressGrantsMigrationPath()], $root)."\n");
+            syncGuard(! in_array('partner_user_address_grants', $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true), 'Address-grant table already exists; review baseline');
+            syncGuard(! in_array(basename(preorderAddressGrantsMigrationPath(), '.php'), $applied, true), 'Address-grant migration already recorded; review baseline');
+            $migrationPreparation = ['kind' => 'partner-address-grants'];
         }
         if (! is_dir($auditRoot)) {
             syncGuard(mkdir($auditRoot, 0700, true), 'Cannot create private audit root');
@@ -771,6 +814,7 @@ try {
     $catalogGuardsMigration = ($migrationPreparation['kind'] ?? null) === 'catalog-guards';
     $erpApiMigration = ($migrationPreparation['kind'] ?? null) === 'erp-order-api';
     $referencesMigration = ($migrationPreparation['kind'] ?? null) === 'order-reference-numbers';
+    $addressGrantsMigration = ($migrationPreparation['kind'] ?? null) === 'partner-address-grants';
     $preparedMigrationPath = $erpApiMigration ? preorderErpApiMigrationPath() : ($catalogGuardsMigration ? preorderCatalogGuardsMigrationPath() : ($catalogMigration ? preorderCatalogMigrationPath() : ($columnPresetsMigration ? preorderColumnPresetsMigrationPath() : preorderAuditMigrationPath())));
     $validatePreparedMigration = $erpApiMigration ? 'preorderErpApiMigrationValidate' : ($catalogGuardsMigration ? 'preorderCatalogGuardsMigrationValidate' : ($catalogMigration ? 'preorderCatalogMigrationValidate' : ($columnPresetsMigration ? 'preorderColumnPresetsMigrationValidate' : 'preorderAuditMigrationValidate')));
     $validatePreparedRows = $erpApiMigration ? 'preorderErpApiAddedRows' : ($catalogGuardsMigration ? 'preorderCatalogGuardsAddedRows' : ($catalogMigration ? 'preorderCatalogAddedRows' : ($columnPresetsMigration ? 'preorderColumnPresetsAddedRows' : 'preorderAuditAddedRows')));
@@ -778,11 +822,16 @@ try {
         $preparedMigrationPath = preorderReferencesMigrationPath();
         $validatePreparedRows = 'preorderReferencesAddedRows';
     }
-    syncGuard($migrationPreparation === null || ($referencesMigration ? $prepareReferences : ($erpApiMigration ? $prepareErpApi : ($catalogGuardsMigration ? $prepareCatalogGuards : ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit))))), 'This release requires its explicit schema preparation option');
+    if ($addressGrantsMigration) {
+        $preparedMigrationPath = preorderAddressGrantsMigrationPath();
+        $validatePreparedMigration = 'preorderAddressGrantsMigrationValidate';
+        $validatePreparedRows = 'preorderAddressGrantsAddedRows';
+    }
+    syncGuard($migrationPreparation === null || ($addressGrantsMigration ? $prepareAddressGrants : ($referencesMigration ? $prepareReferences : ($erpApiMigration ? $prepareErpApi : ($catalogGuardsMigration ? $prepareCatalogGuards : ($catalogMigration ? $prepareCatalog : ($columnPresetsMigration ? $prepareColumnPresets : $prepareOrderStatusAudit)))))), 'This release requires its explicit schema preparation option');
     if ($mode === 'deploy') {
         syncGuard($head === $baseline && $app->isDownForMaintenance(), 'Server changed after backup');
         syncGuard(syncRead(['git', 'rev-parse', 'FETCH_HEAD'], $root) === $expected, 'Fetched target changed');
-        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences);
+        preorderReleaseCheckPaths(array_values(array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $baseline, $expected], $root)))), $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants);
         if ($migrationPreparation !== null) {
             if ($referencesMigration) {
                 preorderReferencesSourceValidate(syncRead(['git', 'show', $expected.':'.$preparedMigrationPath], $root)."\n",
@@ -835,6 +884,9 @@ try {
             $validatePreparedRows($table, $rows, $migrationPreparation[$table], $migrationPreparation['batch']);
         }
         $addedTables = $referencesMigration ? ['order_reference_counters', 'order_reference_changes'] : ($erpApiMigration ? ['erp_order_api_settings', 'erp_order_api_attempts'] : ($catalogGuardsMigration ? [] : ($catalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : ($columnPresetsMigration ? ['admin_column_presets'] : ['order_status_logs']))));
+        if ($addressGrantsMigration) {
+            $addedTables = ['partner_user_address_grants'];
+        }
         $expectedTables = [...$before['tables'], ...$addedTables];
         $actualTables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
         sort($expectedTables);
