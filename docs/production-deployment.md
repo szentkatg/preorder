@@ -18,6 +18,26 @@ partneroldali láthatóság, exkluzivitás, főcsoportkód-minta. A láthatósá
 a már meglévő termékek új mezőjét igazra állítja; más meglévő oszlop nem változik.
 Új migrációkhoz a telepítési szabály külön kódellenőrzése szükséges.
 
+## ERP rendelés API első éles telepítése
+
+Külön, más séma-előkészítéssel nem kombinálható kapcsoló:
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Check -Commit A_TESZTEN_FUTO_COMMIT -PrepareErpOrderApi
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Deploy -Commit A_TESZTEN_FUTO_COMMIT -PrepareErpOrderApi
+```
+
+Csak a `2026_12_08_100000_create_erp_order_api_tables.php` fájl engedélyezett,
+a NAS/teszt telepítővel azonos, SHA256-tal rögzített tartalommal. A migráció lehet
+az egyetlen függő migráció. A két új tábla (`erp_order_api_settings`,
+`erp_order_api_attempts`), a két web-jogosultság és egy migrációs rekord jelenhet
+meg; az összes meglévő üzleti adat, jogosultság és hozzárendelés változatlan.
+Az üres küldési napló mellett a beállítástábla egyetlen kikapcsolt, URL és titok
+nélküli kezdősora megengedett. A teszt hitelesítését vagy beállításait nem másoljuk.
+Resume esetén ugyanez a kapcsoló szükséges. A belső HTTP-próba megnyitja az admin
+ERP API-oldalt is, de nem küld POST-ot az ERP-nek. Az éles tanúsítványellenőrzés
+bekapcsolva marad; a teszt kivétele élesre nem terjed ki.
+
 ## Katalógusfeldolgozás és névvel mentett oszlopnézetek első kiadása
 
 Két külön, fájlnévvel és SHA256-tal rögzített kivétel:

@@ -133,6 +133,63 @@ class ProductionDeploymentSafetyTest extends TestCase
         productionCatalogPaths('/home/szeganet/preorder-staging-releases/20261029-561a247');
     }
 
+    public function test_erp_api_schema_is_rejected_without_its_explicit_production_option(): void
+    {
+        $this->expectException(DomainException::class);
+        productionReleasePaths([preorderErpApiMigrationPath()]);
+    }
+
+    public function test_erp_api_option_only_admits_the_pinned_migration(): void
+    {
+        $allowed = productionReleaseMigrations(prepareErpApi: true);
+        self::assertCount(4, $allowed);
+        self::assertSame([basename(preorderErpApiMigrationPath(), '.php')], array_values(array_diff($allowed, productionReleaseMigrations())));
+        preorderErpApiMigrationValidate(file_get_contents(dirname(__DIR__, 2).'/'.preorderErpApiMigrationPath()));
+        productionReleasePaths([preorderErpApiMigrationPath(), 'app/Models/Order.php'], prepareErpApi: true);
+        $this->expectException(DomainException::class);
+        productionReleasePaths([preorderErpApiMigrationPath(), 'database/migrations/unreviewed.php'], prepareErpApi: true);
+    }
+
+    public function test_erp_api_option_cannot_enable_environment_changes(): void
+    {
+        $this->expectException(DomainException::class);
+        productionReleasePaths([preorderErpApiMigrationPath(), '.env'], prepareErpApi: true);
+    }
+
+    public function test_erp_api_option_cannot_be_combined_with_other_schema_preparations(): void
+    {
+        foreach (['prepareOrderStatusAudit', 'prepareCatalog', 'prepareColumnPresets', 'prepareCatalogGuards'] as $option) {
+            try {
+                productionReleasePaths([], ...[$option => true, 'prepareErpApi' => true]);
+                self::fail('ERP API preparation must be isolated: '.$option);
+            } catch (DomainException $e) {
+                self::assertStringContainsString('separately', $e->getMessage());
+            }
+        }
+    }
+
+    public function test_erp_api_production_preparation_preserves_rows_and_only_adds_its_two_permissions(): void
+    {
+        $preparation = ['catalog' => false, 'erp_api' => true, 'batch' => 42, 'names' => [basename(preorderErpApiMigrationPath(), '.php')]];
+        $rows = [['id' => 1], ['id' => 2, 'name' => 'View:ErpOrderApiSettings', 'guard_name' => 'web'], ['id' => 3, 'name' => 'Update:ErpOrderApiSettings', 'guard_name' => 'web']];
+        productionReleaseAdditiveRows('permissions', $rows, [1], $preparation);
+        productionReleaseAdditiveRows('migrations', [['id' => 2, 'migration' => $preparation['names'][0], 'batch' => 42]], [], $preparation);
+        $this->expectException(DomainException::class);
+        $rows[] = ['id' => 4, 'name' => 'Unexpected', 'guard_name' => 'web'];
+        productionReleaseAdditiveRows('permissions', $rows, [1], $preparation);
+    }
+
+    public function test_production_erp_api_preparation_never_copies_staging_credentials(): void
+    {
+        $template = file_get_contents(dirname(__DIR__, 2).'/infrastructure/scripts/production-release.php');
+        self::assertStringContainsString('preorderErpApiInitialSettingsValidate(', $template);
+        self::assertStringContainsString("\$get('/admin/erp-order-api-settings', \$admin)", $template);
+        self::assertStringNotContainsString('Http::post', $template);
+        preorderErpApiInitialSettingsValidate([['id' => 1, 'is_enabled' => 0, 'revision' => 1, 'endpoint_url' => null, 'authorization_header' => null, 'updated_by' => null]]);
+        $this->expectException(DomainException::class);
+        preorderErpApiInitialSettingsValidate([['id' => 1, 'is_enabled' => 1, 'revision' => 1, 'endpoint_url' => 'https://test.example', 'authorization_header' => 'secret', 'updated_by' => null]]);
+    }
+
     public function test_production_template_libraries_assemble_without_duplicate_imports(): void
     {
         $root = dirname(__DIR__, 2).'/infrastructure/scripts/';
