@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\CatalogProcessingController;
 use App\Http\Controllers\PartnerHelpController;
+use App\Http\Controllers\PartnerProductImagesController;
 use App\Livewire\Partner\AddressShow;
 use App\Livewire\Partner\Auth\ForgotPassword;
 use App\Livewire\Partner\Auth\Login;
@@ -87,6 +88,9 @@ Route::prefix('partner')
             SharedCatalogGroupOrder::class
         )->name('shared-catalog-group-order');
 
+        Route::get('/shared-orders/{shareLink:token}/products/{product}/images', [PartnerProductImagesController::class, 'shared'])
+            ->whereNumber('product')->name('shared-product-images');
+
         Route::get('/select-season', SeasonSelector::class)
             ->middleware('auth:partner')
             ->name('seasons.select');
@@ -98,6 +102,9 @@ Route::prefix('partner')
 
                 Route::get('/orders/{order}/overview', OrderOverview::class)
                     ->name('orders.overview');
+
+                Route::get('/orders/{order}/products/{product}/images', [PartnerProductImagesController::class, 'show'])
+                    ->whereNumber(['order', 'product'])->name('orders.product-images');
 
                 Route::get('/order-coverage', PartnerOrderCoverage::class)
                     ->name('order-coverage');

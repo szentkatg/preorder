@@ -116,7 +116,7 @@ class PartnerSeasonVisibilityTest extends TestCase
                 'sku_code' => $product->model_code.'-BLACK', 'sku_name' => $product->name_hu, 'type' => 'piece', 'active' => true]);
             $order = Order::create(['partner_id' => $partner->id, 'partner_address_id' => $this->address->id,
                 'season_id' => $season->id, 'brand_id' => $this->brand->id, 'order_sheet_type_id' => $this->type->id,
-                'reference_number' => 'REF-'.$kind, 'price_list_id' => $this->list->id, 'currency_id' => $currency->id, 'status' => 'draft']);
+                'reference_number' => 'REF-'.substr($kind, 0, 8), 'price_list_id' => $this->list->id, 'currency_id' => $currency->id, 'status' => 'draft']);
             PriceListItem::create(['season_id' => $season->id, 'price_list_id' => $this->list->id, 'product_id' => $product->id, 'net_price' => 100]);
             OrderItem::create(['order_id' => $order->id, 'sku_id' => $sku->id, 'quantity' => 2, 'unit_price' => 100, 'line_total' => 200]);
             $this->products[$kind] = $product;
@@ -291,8 +291,7 @@ class PartnerSeasonVisibilityTest extends TestCase
 
     public function test_current_order_cannot_be_used_to_request_hidden_product_images(): void
     {
-        Livewire::test(CatalogGroupOrder::class, ['order' => $this->orders['visible'], 'catalogGroupName' => 'Táskák'])
-            ->call('openProductImages', $this->products['hidden']->id)->assertSet('showImageModal', false);
+        $this->getJson(route('partner.orders.product-images', ['order' => $this->orders['visible'], 'product' => $this->products['hidden']]))->assertNotFound();
     }
 
     public function test_shared_link_is_unavailable_for_hidden_season_and_does_not_record_access(): void
@@ -416,9 +415,13 @@ class PartnerSeasonVisibilityTest extends TestCase
     {
         $this->products['historical']->update(['active' => false]);
         $before = DB::table('order_items')->orderBy('id')->get()->toJson();
+        // Roll back dependent deletion guards before removing their visibility column.
+        $guards = require database_path('migrations/2026_12_03_120000_protect_ordered_and_partner_visible_catalog_items.php');
+        $guards->down();
         $migration = require database_path('migrations/2026_11_23_130000_add_partner_visibility_to_products_table.php');
         $migration->down();
         $migration->up();
+        $guards->up();
         foreach ($this->products as $product) {
             $this->assertTrue($product->fresh()->visible_to_partners);
         }
@@ -432,12 +435,12 @@ class PartnerSeasonVisibilityTest extends TestCase
         $product->update(['visible_to_partners' => false]);
         Livewire::test(CatalogGroupOrder::class, ['order' => $this->orders['visible'], 'catalogGroupName' => 'Táskák'])
             ->assertSuccessful()->assertDontSee('Model visible')
-            ->set('modelSearch', $product->model_code)->call('jumpToFirstModelSearchResult')->assertSet('modelSearchResults', [])
-            ->call('openProductImages', $product->id)->assertSet('showImageModal', false);
+            ->set('modelSearch', $product->model_code)->call('jumpToFirstModelSearchResult')->assertSet('modelSearchResults', []);
+        $this->getJson(route('partner.orders.product-images', ['order' => $this->orders['visible'], 'product' => $product]))->assertNotFound();
         Livewire::test(SharedCatalogGroupOrder::class, ['shareLink' => $this->share('visible'), 'catalogGroupName' => 'Táskák'])
             ->assertSuccessful()->assertDontSee('Model visible');
         Livewire::test(OrderSummary::class, ['season' => $this->visible, 'brand' => $this->brand, 'orderSheetType' => $this->type])
-            ->assertSuccessful()->assertDontSee('Model visible')->call('openProductImages', $product->id)->assertSet('showImageModal', false);
+            ->assertSuccessful()->assertDontSee('Model visible');
         foreach ([new PartnerOrderMatrixExport($this->orders['visible']), new PartnerOrderSummaryMatrixExport(new Collection([$this->orders['visible']]))] as $export) {
             $cells = collect($export->array())->flatten()->all();
             $this->assertNotContains($product->model_code, $cells);

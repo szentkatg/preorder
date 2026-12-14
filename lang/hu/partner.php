@@ -303,6 +303,8 @@ return [
     'summary_description' => 'Az összesítő az adott partnerhez tartozó összes cím azonos szezonú, márkájú és rendelőlap típusú rendeléseit mutatja összevonva.',
     'summary_export' => 'Excel export',
     'no_images_uploaded' => 'Ehhez a modellhez nincs kép feltöltve.',
+    'product_images' => 'Termékképek',
+    'image_gallery_load_failed' => 'A képlista nem tölthető be. Próbáld újra megnyitni; ha a munkamenet lejárt, jelentkezz be újra.',
     'all_addresses' => 'Összes cím',
     'summary_all_partner_addresses' => 'A partner összes címe',
     'export_in_progress' => 'Az Excel export összeállítása folyamatban...',

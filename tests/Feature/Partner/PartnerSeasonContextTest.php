@@ -7,12 +7,15 @@ use App\Livewire\Partner\CatalogGroupOrder;
 use App\Livewire\Partner\Dashboard;
 use App\Livewire\Partner\OrderOverview;
 use App\Livewire\Partner\OrderSelector;
+use App\Livewire\Partner\OrderSummary;
 use App\Livewire\Partner\PartnerOrderCoverage;
 use App\Livewire\Partner\SalesRepOrderSummary;
 use App\Livewire\Partner\SeasonSelector;
 use App\Livewire\Partner\SharedCatalogGroupOrder;
 use App\Models\Brand;
+use App\Models\Catalog;
 use App\Models\Color;
+use App\Models\ColorImage;
 use App\Models\Currency;
 use App\Models\ItemMainGroup;
 use App\Models\Language;
@@ -133,6 +136,99 @@ class PartnerSeasonContextTest extends TestCase
         $admin->delete();
         Livewire::test(CatalogGroupOrder::class, ['order' => $order, 'catalogGroupName' => 'Bags'])
             ->assertDontSeeHtml('data-order-erp-api')->call('openErpApi')->assertForbidden();
+    }
+
+    private function galleryUrl(?Order $order = null, ?Product $product = null): string
+    {
+        return route('partner.orders.product-images', ['order' => $order ?? $this->orders[$this->season->id],
+            'product' => $product ?? $this->skus[$this->season->id]->product]);
+    }
+
+    public function test_gallery_returns_only_a_small_image_list_grouped_by_color_with_catalog_first(): void
+    {
+        $order = $this->orders[$this->season->id];
+        $product = $this->skus[$this->season->id]->product;
+        $product->update(['catalog_page' => 10]);
+        Catalog::create(['season_id' => $order->season_id, 'brand_id' => $order->brand_id,
+            'order_sheet_type_id' => $order->order_sheet_type_id, 'name' => 'Book', 'pdf_file' => 'book.pdf',
+            'image_folder' => 'book', 'page_offset' => 2, 'active' => true]);
+        $black = $this->skus[$this->season->id]->color;
+        $navy = Color::create(['product_id' => $product->id, 'code' => '02', 'name_hu' => 'NAVY']);
+        foreach ([[$black->id, 'black-front.jpg', 1, true], [$navy->id, 'navy.jpg', 2, true],
+            [$black->id, 'black-back.jpg', 3, true], [$black->id, 'black-detail.jpg', 3, true],
+            [null, 'model.jpg', 4, true], [$black->id, 'inactive.jpg', 0, false]] as [$colorId, $url, $sort, $active]) {
+            ColorImage::create(['product_id' => $product->id, 'color_id' => $colorId, 'image_url' => $url, 'sort_order' => $sort, 'active' => $active]);
+        }
+        $before = OrderItem::where('order_id', $order->id)->get()->toJson();
+        $response = $this->getJson($this->galleryUrl())->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
+        $groups = $response->json('groups');
+        $this->assertCount(4, $groups);
+        $this->assertSame('catalog', $groups[0]['type']);
+        $this->assertStringEndsWith('/catalog-pages/book/page-012.jpg', $groups[0]['images'][0]['url']);
+        $this->assertSame(['BLACK', 'NAVY', $product->name_hu], array_column(array_slice($groups, 1), 'title'));
+        $this->assertSame(['black-front.jpg', 'black-back.jpg', 'black-detail.jpg'],
+            array_map(fn ($image) => basename($image['url']), $groups[1]['images']));
+        $this->assertLessThan(4000, strlen($response->getContent()));
+        $this->assertStringNotContainsString('snapshot', $response->getContent());
+        $this->assertStringNotContainsString('inactive.jpg', $response->getContent());
+        $this->assertSame($before, OrderItem::where('order_id', $order->id)->get()->toJson());
+    }
+
+    public function test_gallery_requires_an_accessible_order_and_matching_session_season(): void
+    {
+        $this->getJson($this->galleryUrl($this->orders[$this->other->id], $this->skus[$this->other->id]->product))->assertNotFound();
+        $this->getJson($this->galleryUrl(product: $this->skus[$this->other->id]->product))->assertNotFound();
+        $foreign = Partner::create(['erp_partner_code' => 'P999999', 'name' => 'Foreign']);
+        $address = PartnerAddress::create(['partner_id' => $foreign->id, 'addrid' => '999', 'name' => 'Other address']);
+        $order = $this->orders[$this->season->id]->replicate()->fill(['partner_id' => $foreign->id, 'partner_address_id' => $address->id]);
+        $order->save();
+        $this->getJson($this->galleryUrl($order))->assertForbidden();
+        $this->user->update(['active' => false]);
+        $this->getJson($this->galleryUrl())->assertForbidden();
+        auth('partner')->logout();
+        $this->getJson($this->galleryUrl())->assertUnauthorized();
+    }
+
+    public function test_gallery_rejects_products_outside_the_order_brand_sheet_or_visibility(): void
+    {
+        $product = $this->skus[$this->season->id]->product;
+        $brand = Brand::create(['code' => 'OTHER', 'name' => 'Other']);
+        $sheet = OrderSheetType::create(['code' => 'OTHER', 'name' => 'Other']);
+        foreach ([['brand_id' => $brand->id], ['order_sheet_type_id' => $sheet->id], ['active' => false], ['visible_to_partners' => false]] as $attributes) {
+            $copy = $product->replicate()->fill($attributes + ['model_code' => 'EXCLUDED'.Product::count()]);
+            $copy->save();
+            $this->getJson($this->galleryUrl(product: $copy))->assertNotFound();
+        }
+        $this->season->update(['visible_to_partners' => false]);
+        $this->getJson($this->galleryUrl())->assertRedirect(route('partner.seasons.select'));
+    }
+
+    public function test_shared_gallery_is_small_and_rechecks_revocation_expiry_and_order_lock(): void
+    {
+        $order = $this->orders[$this->season->id];
+        $link = OrderShareLink::create(['order_id' => $order->id, 'token' => str_repeat('g', 64), 'expires_at' => now()->addDay(),
+            'price_list_id' => $order->price_list_id, 'created_by_partner_user_id' => $this->user->id]);
+        $url = route('partner.shared-product-images', ['shareLink' => $link, 'product' => $this->skus[$this->season->id]->product]);
+        auth('partner')->logout();
+        $this->getJson($url)->assertOk()->assertJson(['groups' => []]);
+        $this->assertNull($link->fresh()->last_accessed_at);
+        $link->update(['revoked_at' => now()]);
+        $this->getJson($url)->assertNotFound();
+        $link->update(['revoked_at' => null, 'expires_at' => now()->subMinute()]);
+        $this->getJson($url)->assertNotFound();
+        $link->update(['expires_at' => now()->addDay()]);
+        $order->update(['status' => 'loaded']);
+        $this->getJson($url)->assertNotFound();
+    }
+
+    public function test_order_and_summary_gallery_controls_do_not_call_the_parent_livewire_component(): void
+    {
+        Livewire::test(CatalogGroupOrder::class, ['order' => $this->orders[$this->season->id], 'catalogGroupName' => 'Bags'])
+            ->assertSeeHtml('data-product-image-gallery')->assertSeeHtml('open-product-images')
+            ->assertDontSeeHtml('wire:click="openProductImages')->assertDontSeeHtml('wire:click="closeImageModal');
+        Livewire::test(OrderSummary::class, ['season' => $this->season, 'brand' => $this->brand, 'orderSheetType' => $this->type])
+            ->assertSeeHtml('data-product-image-gallery')->assertSeeHtml('open-product-images')
+            ->assertDontSeeHtml('wire:click="openProductImages')->assertDontSeeHtml('wire:click="closeImageModal');
     }
 
     public function test_shared_order_sheet_never_exposes_api_sending_even_to_an_eligible_logged_in_user(): void

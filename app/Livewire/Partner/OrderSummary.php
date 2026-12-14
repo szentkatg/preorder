@@ -5,7 +5,6 @@ namespace App\Livewire\Partner;
 use App\Exports\PartnerOrderSummaryMatrixExport;
 use App\Livewire\Partner\Concerns\RequiresVisiblePartnerSeason;
 use App\Models\Brand;
-use App\Models\Catalog;
 use App\Models\Order;
 use App\Models\OrderSheetType;
 use App\Models\PriceListItem;
@@ -49,12 +48,6 @@ class OrderSummary extends Component
     public ?int $priceListId = null;
 
     public ?int $retailPriceListId = null;
-
-    public bool $showImageModal = false;
-
-    public ?string $imageModalTitle = null;
-
-    public array $imageModalImages = [];
 
     public function mount(
         Season $season,
@@ -495,76 +488,6 @@ class OrderSummary extends Component
     public function getCurrencySymbol(): string
     {
         return $this->orders->first()?->priceList?->currency?->symbol ?? '';
-    }
-
-    public function openProductImages(int $productId): void
-    {
-        $product = Product::query()->visibleToPartners()
-            ->with([
-                'colorImages.color',
-            ])
-            ->where('season_id', $this->season->id)->find($productId);
-
-        if (! $product) {
-            return;
-        }
-
-        $this->imageModalTitle = $product->model_code.' - '.$this->commonName($product);
-
-        $images = collect();
-
-        $catalog = Catalog::query()
-            ->where('season_id', $this->season->id)
-            ->where('brand_id', $this->brand->id)
-            ->where('order_sheet_type_id', $this->orderSheetType->id)
-            ->where('active', true)
-            ->first();
-
-        if ($catalog && $product->catalog_page) {
-            $pageNumber = (int) $product->catalog_page + (int) $catalog->page_offset;
-
-            if ($pageNumber > 0) {
-                $images->push([
-                    'url' => asset(
-                        'catalog-pages/'.
-                        trim($catalog->image_folder, '/').
-                        '/page-'.
-                        str_pad($pageNumber, 3, '0', STR_PAD_LEFT).
-                        '.jpg'
-                    ),
-                    'color_name' => __('partner.catalog_page').': '.$product->catalog_page,
-                    'type' => 'catalog',
-                ]);
-            }
-        }
-
-        $product->colorImages
-            ->where('active', true)
-            ->sortBy('sort_order')
-            ->each(function ($image) use ($images, $product) {
-                $images->push([
-                    'url' => str_starts_with($image->image_url, 'http')
-                        ? $image->image_url
-                        : asset(ltrim($image->image_url, '/')),
-                    'color_name' => $image->color
-                        ? $this->commonName($image->color)
-                        : $this->commonName($product),
-                    'type' => 'product',
-                ]);
-            });
-
-        $this->imageModalImages = $images
-            ->values()
-            ->all();
-
-        $this->showImageModal = true;
-    }
-
-    public function closeImageModal(): void
-    {
-        $this->showImageModal = false;
-        $this->imageModalTitle = null;
-        $this->imageModalImages = [];
     }
 
     public function exportExcel()

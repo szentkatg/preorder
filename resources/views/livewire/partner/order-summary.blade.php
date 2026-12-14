@@ -1,4 +1,4 @@
-<div class="space-y-8 pl-4">
+<div class="space-y-8 pl-4" x-data="{}">
     <style>
         .matrix-scroll::-webkit-scrollbar {
             height: 16px;
@@ -261,7 +261,7 @@
                                     <td class="sticky left-20 z-20 border border-gray-400 bg-white p-3 font-semibold w-24 min-w-24">
                                         <button
                                             type="button"
-                                            wire:click="openProductImages({{ $product['id'] }})"
+                                            x-on:click="$dispatch('open-product-images', { productId: {{ (int) $product['id'] }} })"
                                             class="text-blue-700 underline hover:text-blue-900"
                                         >
                                             {{ $product['name'] }}
@@ -357,56 +357,7 @@
         </div>
     @endforeach
 
-    @if ($showImageModal)
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6">
-            <div class="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded bg-white p-6 shadow-xl">
-                <div class="mb-4 flex items-center justify-between">
-                    <h2 class="text-xl font-bold">
-                        {{ $imageModalTitle }}
-                    </h2>
-
-                    <button
-                        type="button"
-                        wire:click="closeImageModal"
-                        class="rounded bg-gray-200 px-3 py-1 text-sm hover:bg-gray-300"
-                    >
-                        ×
-                    </button>
-                </div>
-
-                @if (count($imageModalImages))
-                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                        @foreach ($imageModalImages as $image)
-                            <div class="rounded border p-3">
-                                <a href="{{ $image['url'] }}" target="_blank">
-                                    <img
-                                        src="{{ $image['url'] }}"
-                                        alt="{{ $image['color_name'] }}"
-                                        class="
-                                            mb-2
-                                            w-full
-                                            object-contain
-                                            cursor-zoom-in
-                                            hover:opacity-90
-                                            {{ ($image['type'] ?? '') === 'catalog' ? 'h-96' : 'h-56' }}
-                                        "
-                                    >
-                                </a>
-
-                                <div class="text-center text-sm font-semibold">
-                                    {{ $image['color_name'] }}
-                                </div>
-                            </div>
-                        @endforeach
-                    </div>
-                @else
-                    <div class="rounded bg-gray-100 p-4 text-gray-700">
-                        {{ __('partner.no_images_uploaded') }}
-                    </div>
-                @endif
-            </div>
-        </div>
-    @endif
+    <x-partner.product-image-gallery :url-template="route('partner.orders.product-images', ['order' => $orders->first()->id, 'product' => '__PRODUCT__'])" />
     
     <div
         wire:loading.flex

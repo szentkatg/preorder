@@ -305,6 +305,8 @@ return [
     'summary_all_partner_addresses' => 'All partner addresses',
     'all_addresses' => 'All addresses',
     'no_images_uploaded' => 'No images have been uploaded for this model.',
+    'product_images' => 'Product images',
+    'image_gallery_load_failed' => 'The image list could not be loaded. Try opening it again; if your session has expired, sign in again.',
     'export_in_progress' => 'Preparing Excel export...',
     'prepare' => 'Preparing...',
     'no_orders' => 'There are no orders to display.',
