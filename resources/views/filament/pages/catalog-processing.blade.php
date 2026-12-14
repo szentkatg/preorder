@@ -3,6 +3,9 @@
         .catalog-workbench{display:grid;gap:12px}.catalog-workbench label{font-size:13px}.catalog-workbench select,.catalog-workbench input:not([type=checkbox]){max-width:100%;border:1px solid #6b7280;border-radius:5px;padding:4px 8px;background:transparent}.catalog-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.catalog-box{border:1px solid #6b728060;border-radius:8px;padding:12px}.catalog-workbench table{width:100%;border-collapse:collapse;font-size:13px}.catalog-workbench td,.catalog-workbench th{border:1px solid #6b728050;padding:4px 7px;text-align:left;vertical-align:top}.catalog-workbench th{background:#6b728020}.catalog-thumb{width:96px;height:90px;object-fit:contain;background:white}.catalog-note{font-size:12px;opacity:.8}.catalog-warning{color:#dc2626}.catalog-edit{display:grid;grid-template-columns:170px minmax(150px,1fr);gap:8px;align-items:center}
     </style>
     <style>
+        .catalog-photo-reference{position:sticky;top:0;align-self:start;z-index:1}.catalog-photo-results{max-height:70vh;overflow-y:auto;overscroll-behavior:contain;padding:2px 6px}.catalog-photo-reference .catalog-context{max-height:62vh}@media(max-width:800px){.catalog-photo-reference .catalog-context{max-height:28vh}.catalog-photo-results{max-height:38vh}}
+    </style>
+    <style>
         .catalog-badge{display:inline-block;padding:2px 6px;border-radius:4px;background:#15803d20;color:#15803d;font-size:12px;margin:2px}.catalog-photo-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:16px}.catalog-photo-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}.catalog-photo-card{border:1px solid #6b728050;border-radius:6px;padding:8px;overflow-wrap:anywhere}.catalog-photo-card img{width:100%;height:130px;object-fit:contain;background:white}.catalog-context{width:100%;max-height:70vh;object-fit:contain;background:white}@media(max-width:800px){.catalog-photo-layout{grid-template-columns:1fr}}
     </style>
     <div class="catalog-workbench" @if(($run && in_array($run->status, ['queued', 'running', 'applying'])) || ($validation && in_array($validation->status, ['queued','running']))) wire:poll.4s @endif>
@@ -148,7 +151,7 @@
                 <label>Irány <select wire:model.live="sortDirection"><option value="asc">Növekvő</option><option value="desc">Csökkenő</option></select></label>
                 <span wire:loading wire:target="applyFilters,stateFilter,sortBy,sortDirection">Lista frissítése…</span>
                 @if($this->reviewable($run) && $run->operation !== 'validation')
-                    <x-filament::button color="gray" wire:click="selectAll">Minden szűrt javaslat kijelölése</x-filament::button>
+                    <x-filament::button color="gray" wire:click="selectAll">Minden szűrt alkalmazható javaslat kijelölése</x-filament::button>
                     <x-filament::button color="gray" wire:click="clearSelection">Kijelölés visszavonása</x-filament::button>
                     <span>{{ count($selected) }} kijelölve</span>
                     @if(auth('web')->user()?->can('Apply:Catalog')){{ $this->applyAction }}@endif
@@ -167,10 +170,11 @@
             @if($items)
                 <div style="overflow:auto">
                     <p class="catalog-note">{{ $items->total() }} szűrt találat. A rendezés a teljes találati listára érvényes.</p>
-                    <table><thead><tr><th style="width:30px">Kijelölés</th><th><button type="button" wire:click="sortItems('label')">Termék / forrás ↕</button></th><th>Jelenlegi érték / fotó</th><th><button type="button" wire:click="sortItems('model_code')">Javaslat / katalógusbeli fotó ↕</button></th><th><button type="button" wire:click="sortItems('state')">Állapot, ellenőrzés ↕</button></th><th>Művelet</th></tr></thead><tbody>
+                    @php($pageSelectionIds = $items->pluck('id')->map(fn ($id) => (string) $id)->all())
+                    <table><thead><tr><th style="width:30px"><input type="checkbox" aria-label="Az oldalon megjelenített sorok kijelölése" x-data wire:key="catalog-page-selection-{{ md5(implode(',', $pageSelectionIds)) }}" x-bind:checked="@js($pageSelectionIds).length > 0 && @js($pageSelectionIds).every(id => $wire.selected.map(String).includes(id))" x-effect="$el.indeterminate = @js($pageSelectionIds).some(id => $wire.selected.map(String).includes(id)) && !@js($pageSelectionIds).every(id => $wire.selected.map(String).includes(id))" x-on:change="$wire.togglePageSelection($event.target.checked)" @disabled(!$pageSelectionIds)></th><th><button type="button" wire:click="sortItems('label')">Termék / forrás ↕</button></th><th>Jelenlegi érték / fotó</th><th><button type="button" wire:click="sortItems('model_code')">Javaslat / katalógusbeli fotó ↕</button></th><th><button type="button" wire:click="sortItems('state')">Állapot, ellenőrzés ↕</button></th><th>Művelet</th></tr></thead><tbody>
                         @forelse($items as $item)
                             <tr wire:key="catalog-item-{{ $item->id }}">
-                                <td>@if($this->reviewable($run) && $item->isApplicable())<input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése">@endif</td>
+                                <td><input type="checkbox" wire:model.live="selected" value="{{ $item->id }}" aria-label="{{ $item->label }} kijelölése"></td>
                                 <td>{{ $item->label }}</td>
                                 <td>
                                     @if($item->kind === 'photos')
@@ -238,6 +242,7 @@
                                     @if($item->evidence['note'] ?? null)<p class="catalog-note">{{ $item->evidence['note'] }}</p>@endif
                                 </td>
                                 <td>
+                                    @if($this->reviewable($run) && $item->kind === 'photos' && $item->isApplicable() && auth('web')->user()?->can('Apply:Catalog'))<x-filament::button size="xs" color="success" wire:click="applyItem({{ $item->id }})">Alkalmazás</x-filament::button>@endif
                                     @if($this->reviewable($run) && in_array($item->kind,['metadata','photos']) && !in_array($item->state,['applied','rolled_back','superseded']))<x-filament::button size="xs" color="gray" wire:click="editItem({{ $item->id }})">Javaslat javítása</x-filament::button>@endif
                                     @if($item->kind === 'photos' && $item->state === 'applied' && in_array($run->status,['ready','applied']) && auth('web')->user()?->can('Apply:Catalog'))<x-filament::button size="xs" color="warning" wire:click="editItem({{ $item->id }})">Hozzárendelés módosítása</x-filament::button>@endif
                                     @if($item->evidence['reassigned_to_photo'] ?? null)<p class="catalog-note">Új párosítás: #{{ $item->evidence['reassigned_to_photo'] }}. A korábbi adatok naplóként megmaradtak.</p>@endif
@@ -251,11 +256,11 @@
             @if($missingProducts)
                 <section class="catalog-box">
                     <h2 style="font-weight:600">Kép nélküli termékek ({{ $missingProducts->total() }})</h2>
-                    <p class="catalog-note">Ebben a fotófutásban még nincs hozzájuk modelljavaslat. A keresés ezt a listát is szűri. A meglévő törzsbeli képeket ez nem törli.</p>
-                    <table><thead><tr><th>Modell</th><th>Név</th><th>Katalógusoldal</th><th>Művelet</th></tr></thead><tbody>
-                        @forelse($missingProducts as $missingProduct)
-                            <tr wire:key="catalog-missing-product-{{ $missingProduct->id }}"><td>{{ $missingProduct->model_code }}</td><td>{{ $missingProduct->name_hu }}</td><td>{{ $missingProduct->catalog_page ?? '—' }}</td><td>@if($this->reviewable($run))<x-filament::button size="xs" wire:click="findPhoto({{ $missingProduct->id }})">Kép keresése</x-filament::button>@endif</td></tr>
-                        @empty<tr><td colspan="4">Minden szűrt termékhez van fotójavaslat.</td></tr>@endforelse
+                    <p class="catalog-note">Modell–szín párok, amelyekhez ebben a fotófutásban még nincs fotójavaslat, és nincs aktív törzsbeli képhivatkozás sem. Egy modell több hiányzó színnel több sorban szerepel. A keresés ezt a listát is szűri. A meglévő képeket ez nem törli.</p>
+                    <table><thead><tr><th>Modell</th><th>Név</th><th>Színkód / szín</th><th>Katalógusoldal</th><th>Művelet</th></tr></thead><tbody>
+                        @forelse($missingProducts as $missingColor)
+                            <tr wire:key="catalog-missing-color-{{ $missingColor->id }}"><td>{{ $missingColor->product->model_code }}</td><td>{{ $missingColor->product->name_hu }}</td><td>{{ $missingColor->code }} – {{ $missingColor->name_hu }}</td><td>{{ $missingColor->product->catalog_page ?? '—' }}</td><td>@if($this->reviewable($run))<x-filament::button size="xs" wire:click="findPhoto({{ $missingColor->product_id }}, {{ $missingColor->id }})">Kép keresése</x-filament::button>@endif</td></tr>
+                        @empty<tr><td colspan="5">Minden szűrt modell–szín párhoz van fotójavaslat vagy aktív képhivatkozás.</td></tr>@endforelse
                     </tbody></table>
                     <x-filament::pagination :paginator="$missingProducts" />
                 </section>
@@ -301,7 +306,7 @@
                 @if($errors->any())<div class="catalog-warning" role="alert">@foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach</div>@endif
                 <label>Szín <select wire:model.live="photoColorId"><option value="">Válasszon színt…</option>@foreach($photoProduct->colors as $color)<option value="{{ $color->id }}">{{ $color->code }} – {{ $color->name_hu }}</option>@endforeach</select></label>
                 <div class="catalog-photo-layout">
-                    <div>
+                    <div class="catalog-photo-reference bg-white dark:bg-gray-900">
                         <h4>A modell katalógusoldala</h4>
                         @if($photoContext)
                             <a href="{{ $photoContext['url'] }}" target="_blank" rel="noopener"><img class="catalog-context" src="{{ $photoContext['url'] }}" alt="A modell releváns katalógusoldala"></a><p class="catalog-note">{{ $photoContext['page'] }}. PDF-oldal. Kattintással nagyítható.</p>
@@ -309,7 +314,7 @@
                             <p class="catalog-note">Ehhez a modellhez nincs elérhető oldalkép. Ha ez korábbi futás, készítsen új fotóelőnézetet; a friss előnézet a PDF-ből készíti az oldalképet.</p>
                         @endif
                     </div>
-                    <div>
+                    <div class="catalog-photo-results" tabindex="0" aria-label="Szabad képek görgethető listája">
                         <label>Keresés a szabad képek fájlnevében <input type="search" wire:model="photoSearch" wire:change="applyPhotoFilters" wire:keydown.enter.prevent="applyPhotoFilters"></label>
                         <p class="catalog-note">A még meg nem erősített képi javaslatok is választhatók. A biztos fájlnévpárosítások, kézzel mentett és már alkalmazott képek nem szabadok. {{ $freePhotos->total() }} kép.</p>
                         <div class="catalog-photo-gallery">

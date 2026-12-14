@@ -288,6 +288,31 @@ class CatalogProcessing extends Page
         $this->selected = [];
     }
 
+    public function togglePageSelection(bool $checked): void
+    {
+        $perPage = in_array($this->perPage, [25, 50, 100], true) ? $this->perPage : 50;
+        $ids = $this->orderedItems($this->filteredItems($this->run()))->paginate($perPage)
+            ->pluck('id')->map(fn ($id) => (string) $id)->all();
+        $selected = array_map('strval', $this->selected);
+        $this->selected = array_values($checked ? array_unique(array_merge($selected, $ids)) : array_diff($selected, $ids));
+    }
+
+    private function applicableSelection(array $arguments = [])
+    {
+        $ids = isset($arguments['item_id']) ? [(int) $arguments['item_id']] : $this->selected;
+
+        return $this->run()->items()->whereIn('id', $ids)->get()
+            ->filter(fn ($item) => $item->isApplicable());
+    }
+
+    public function applyItem(int $id): void
+    {
+        $run = $this->run();
+        abort_unless($this->reviewable($run) && $run->items()->findOrFail($id)->isApplicable(), 409);
+        app(CatalogProcessor::class)->authorize(auth('web')->user(), true);
+        $this->mountAction('apply', ['item_id' => $id]);
+    }
+
     public function editItem(int $id): void
     {
         $run = $this->run();
@@ -371,13 +396,16 @@ class CatalogProcessing extends Page
         $this->dispatch('close-modal', id: 'catalog-proposal-edit');
     }
 
-    public function findPhoto(int $productId): void
+    public function findPhoto(int $productId, ?int $colorId = null): void
     {
         $run = $this->run();
         abort_unless($run->operation === 'photos' && $this->reviewable($run), 409);
         $product = app(CatalogProcessor::class)->products($run->batch)->with('colors')->findOrFail($productId);
         $this->photoProductId = $product->id;
-        $this->photoColorId = $product->colors->count() === 1 ? $product->colors->first()->id : null;
+        if ($colorId !== null) {
+            abort_unless($product->colors->contains('id', $colorId), 422);
+        }
+        $this->photoColorId = $colorId ?? ($product->colors->count() === 1 ? $product->colors->first()->id : null);
         $this->photoSearch = '';
         $this->resetValidation();
         $this->resetPage('photoPage');
@@ -412,18 +440,22 @@ class CatalogProcessing extends Page
     {
         return Action::make('apply')->label('Kijelölt változások alkalmazása')->color('success')
             ->visible(fn () => auth('web')->user()?->can('Apply:Catalog'))
-            ->disabled(fn () => ! $this->selected || ! $this->runId || ! $this->reviewable($this->run()))
+            ->disabled(fn (array $arguments) => ! $this->runId || ! $this->reviewable($this->run()) || $this->applicableSelection($arguments)->isEmpty())
             ->requiresConfirmation()->modalHeading('Alkalmazzuk a kijelölt változásokat?')
-            ->modalDescription(function (): string {
-                $uncertain = $this->run()->items()->whereIn('id', $this->selected)
-                    ->where('kind', 'photos')->where('state', 'missing')->count();
+            ->modalDescription(function (array $arguments): string {
+                $items = $this->applicableSelection($arguments);
+                $uncertain = $items->filter(fn ($item) => $item->isUncertainPhotoWithTarget())->count();
+                $skipped = isset($arguments['item_id']) ? 0 : count(array_unique($this->selected)) - $items->count();
 
-                return ($uncertain ? 'FIGYELEM: '.$uncertain.' kijelölt fotónál nincs biztos találat. Az elfogadás a javasolt modell/szín párosítást használja. Csak akkor folytassa, ha ellenőrizte ezeket. ' : '')
+                return $items->count().' alkalmazható javaslat kerül feldolgozásra. '
+                    .($skipped ? $skipped.' kijelölt sor nem alkalmazható (például már alkalmazott vagy hibás); ezeket kihagyjuk. ' : '')
+                    .($uncertain ? 'FIGYELEM: '.$uncertain.' kijelölt fotónál nincs biztos találat. Az elfogadás a javasolt modell/szín párosítást használja. Csak akkor folytassa, ha ellenőrizte ezeket. ' : '')
                     .'Csak a kijelölt javaslatok érvényesülnek. A fotóátnevezés nem írja át a képhivatkozásokat; ahhoz a 4. műveletet is el kell végezni. A partneroldali láthatóság nem változik.';
             })
-            ->action(function (): void {
-                app(CatalogProcessor::class)->requestApply(auth('web')->user(), $this->run(), $this->selected, acceptUncertainPhotos: true);
-                $this->selected = [];
+            ->action(function (array $arguments): void {
+                $ids = $this->applicableSelection($arguments)->pluck('id')->map(fn ($id) => (string) $id)->all();
+                app(CatalogProcessor::class)->requestApply(auth('web')->user(), $this->run(), $ids, acceptUncertainPhotos: true);
+                $this->selected = array_values(array_diff($this->selected, $ids));
                 Notification::make()->warning()->title('A módosítások mentése folyamatban van')
                     ->body('Az adatokat a sikeres befejezésről szóló visszajelzés után ellenőrizze.')->send();
             });
@@ -515,9 +547,21 @@ class CatalogProcessing extends Page
         $validation = $batch?->runs()->where('operation', 'validation')->latest('id')->first();
         $sourcesAvailable = $batch && is_file(app(CatalogFiles::class)->path($batch->pdf_path));
         $processor = app(CatalogProcessor::class);
-        $missingProducts = $run?->operation === 'photos' ? $this->filterProducts($processor->products($batch), $this->search)
-            ->whereNotIn('id', $run->items()->where('kind', 'photos')->whereNotIn('state', ['rolled_back'])->whereNotNull('product_id')->select('product_id'))
-            ->orderBy('model_code')->paginate($perPage, ['*'], 'missingPage') : null;
+        $missingProducts = $run?->operation === 'photos' ? Color::query()->with('product')
+            ->whereIn('product_id', $processor->products($batch)->select('id'))
+            ->when(trim($this->search) !== '', function ($q) use ($processor, $batch) {
+                $search = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($this->search))).'%';
+                $q->where(fn ($q) => $q->whereIn('product_id', $this->filterProducts($processor->products($batch), $this->search)->select('id'))
+                    ->orWhereRaw("LOWER(name_hu) LIKE ? ESCAPE '!'", [$search])->orWhereRaw("LOWER(code) LIKE ? ESCAPE '!'", [$search]));
+            })
+            ->whereDoesntHave('images', fn ($q) => $q->whereColumn('color_images.product_id', 'colors.product_id')
+                ->where('active', true)->whereNotNull('image_url')->where('image_url', '!=', ''))
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('catalog_processing_items')
+                ->where('run_id', $run->id)->where('kind', 'photos')->whereNotIn('state', ['rolled_back', 'superseded'])
+                ->whereColumn('catalog_processing_items.product_id', 'colors.product_id')
+                ->whereColumn('catalog_processing_items.color_id', 'colors.id'))
+            ->orderBy(Product::select('model_code')->whereColumn('products.id', 'colors.product_id')->limit(1))
+            ->orderBy('sort_order')->orderBy('code')->orderBy('id')->paginate($perPage, ['*'], 'missingPage') : null;
         $photoProduct = $run && $this->photoProductId ? $processor->products($batch)->with('colors')->find($this->photoProductId) : null;
         $freePhotos = $photoProduct ? $run->items()->unassignedPhotos()->with('product')
             ->when(trim($this->photoSearch) !== '', fn ($q) => $q->whereRaw("LOWER(label) LIKE ? ESCAPE '!'",

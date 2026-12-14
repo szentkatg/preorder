@@ -415,6 +415,102 @@ class CatalogProcessingTest extends TestCase
         $this->assertSame(0, $run->items()->unassignedPhotos()->count());
     }
 
+    public function test_header_selection_toggles_only_visible_page_including_every_photo_state(): void
+    {
+        $run = $this->ready('photos');
+        $states = ['proposed', 'review', 'missing', 'blocked', 'applied', 'rolled_back', 'superseded', 'unchanged', 'diagnostic'];
+        $ids = [];
+        for ($i = 0; $i < 29; $i++) {
+            $ids[] = (string) $this->uncertainPhoto($run, $i, ['label' => 'Visible '.$i, 'state' => $states[$i % count($states)]])->id;
+        }
+        $foreign = $this->uncertainPhoto($this->ready('photos'));
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->set('perPage', 25)->assertSeeHtml('aria-label="Az oldalon megjelenített sorok kijelölése"');
+        foreach (array_slice($states, 0, 9) as $i => $state) {
+            $page->assertSeeHtml('aria-label="Visible '.$i.' kijelölése"');
+        }
+        $page->call('togglePageSelection', true)->assertSet('selected', array_slice($ids, 0, 25))
+            ->call('gotoPage', 2)->call('togglePageSelection', true)->assertSet('selected', $ids)
+            ->call('togglePageSelection', false)->assertSet('selected', array_slice($ids, 0, 25))
+            ->call('gotoPage', 1)->call('togglePageSelection', false)->assertSet('selected', [])
+            ->set('sortBy', 'id')->set('sortDirection', 'desc')->call('togglePageSelection', true)
+            ->assertSet('selected', array_slice(array_reverse($ids), 0, 25))
+            ->set('stateFilter', 'blocked')->call('togglePageSelection', true)
+            ->assertSet('selected', array_reverse([$ids[3], $ids[12], $ids[21]]));
+        $this->assertNotContains((string) $foreign->id, $page->get('selected'));
+    }
+
+    public function test_mixed_status_selection_only_applies_eligible_rows_and_explains_skipped_rows(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $applied = $this->uncertainPhoto($run, 1, ['state' => 'applied']);
+        $blocked = $this->uncertainPhoto($run, 2, ['state' => 'blocked']);
+        $missingTarget = $this->uncertainPhoto($run, 3, ['product_id' => null, 'color_id' => null]);
+        $foreign = $this->uncertainPhoto($this->ready('photos'));
+        $skipped = array_map('strval', [$applied->id, $blocked->id, $missingTarget->id, $foreign->id]);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->set('selected', [(string) $photo->id, ...$skipped])->mountAction('apply')->assertActionMounted('apply');
+        $description = (string) $page->instance()->getMountedAction()->getModalDescription();
+        $this->assertStringContainsString('1 alkalmazható javaslat', $description);
+        $this->assertStringContainsString('4 kijelölt sor nem alkalmazható', $description);
+        $this->assertStringContainsString('1 kijelölt fotónál nincs biztos találat', $description);
+        $page->callMountedAction()->assertHasNoErrors()->assertSet('selected', $skipped);
+        $this->assertSame([$photo->id], $run->fresh()->settings['selected_ids']);
+        $this->assertSame('applied', $applied->fresh()->state);
+        $this->assertSame('blocked', $blocked->fresh()->state);
+    }
+
+    public function test_uncertain_photo_row_application_confirms_only_that_row_without_replacing_bulk_selection(): void
+    {
+        $run = $this->ready('photos');
+        $photo = $this->uncertainPhoto($run);
+        $other = $this->uncertainPhoto($run, 1);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertSeeHtml('wire:click="applyItem('.$photo->id.')"')
+            ->set('selected', [(string) $other->id])->call('applyItem', $photo->id)->assertActionMounted('apply');
+        $this->assertStringContainsString('1 kijelölt fotónál nincs biztos találat', (string) $page->instance()->getMountedAction()->getModalDescription());
+        $page->callMountedAction()->assertHasNoErrors()->assertSet('selected', [(string) $other->id]);
+        $this->assertSame([$photo->id], $run->fresh()->settings['selected_ids']);
+        $this->assertSame([$photo->id], $run->fresh()->settings['accepted_uncertain_photo_ids']);
+    }
+
+    public function test_missing_photo_list_is_per_model_color_and_includes_only_missing_pairs(): void
+    {
+        $run = $this->ready('photos');
+        $navy = Color::create(['product_id' => $this->product->id, 'code' => '02', 'name_hu' => 'NAVY', 'sort_order' => 2]);
+        $white = Color::create(['product_id' => $this->product->id, 'code' => '03', 'name_hu' => 'WHITE', 'sort_order' => 3]);
+        $this->uncertainPhoto($run); // BLACK only: must not hide NAVY and WHITE.
+        $this->uncertainPhoto($run, 1, ['color_id' => null]);
+        $this->uncertainPhoto($run, 2, ['color_id' => $navy->id, 'state' => 'rolled_back']);
+        $this->uncertainPhoto($run, 3, ['color_id' => $navy->id, 'state' => 'superseded']);
+        $this->uncertainPhoto($this->ready('photos'), 0, ['color_id' => $navy->id]);
+        ColorImage::create(['product_id' => $this->product->id, 'color_id' => $navy->id, 'image_url' => 'old.jpg', 'active' => false]);
+        ColorImage::create(['product_id' => $this->product->id, 'color_id' => $white->id, 'image_url' => '', 'active' => true]);
+        $page = Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->assertViewHas('missingProducts', fn ($colors) => $colors->pluck('id')->all() === [$navy->id, $white->id])
+            ->assertSeeHtml('wire:click="findPhoto('.$this->product->id.', '.$navy->id.')"')
+            ->call('findPhoto', $this->product->id, $navy->id)->assertSet('photoColorId', $navy->id)
+            ->assertSeeHtml('class="catalog-photo-reference bg-white dark:bg-gray-900"')
+            ->assertSeeHtml('aria-label="Szabad képek görgethető listája"');
+        $page->set('search', 'nav')->assertViewHas('missingProducts', fn ($colors) => $colors->pluck('id')->all() === [$navy->id]);
+        $page->set('search', '03')->assertViewHas('missingProducts', fn ($colors) => $colors->pluck('id')->all() === [$white->id]);
+        $page->set('search', '%')->assertViewHas('missingProducts', fn ($colors) => $colors->total() === 0);
+        ColorImage::where('color_id', $navy->id)->update(['active' => true]);
+        $page->set('search', '')->assertViewHas('missingProducts', fn ($colors) => $colors->pluck('id')->all() === [$white->id]);
+    }
+
+    public function test_photo_picker_cannot_preselect_a_color_belonging_to_another_model(): void
+    {
+        $run = $this->ready('photos');
+        $foreign = $this->product->replicate();
+        $foreign->model_code = 'OTHERW27';
+        $foreign->save();
+        $color = Color::create(['product_id' => $foreign->id, 'code' => 'OTHER', 'name_hu' => 'OTHER']);
+        Livewire::test(CatalogProcessing::class)->set('batchId', $this->batch->id)->set('runId', $run->id)
+            ->call('findPhoto', $this->product->id, $color->id)->assertStatus(422);
+    }
+
     public function test_confirmed_photos_cannot_be_chosen_twice_and_free_gallery_respects_search(): void
     {
         $run = $this->ready('photos');

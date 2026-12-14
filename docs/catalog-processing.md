@@ -25,9 +25,18 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
 3. Válasszon feldolgozási műveletet. A munkamenet és futás később is megnyitható.
    A várakozó/futó feladat státusza 4 másodpercenként frissül; az oldal elhagyható.
 4. Nézze át a javaslatokat. Az előnézet nem módosít törzset és nem kapcsol át
-   katalógust. A kijelölés kezdetben üres. A „Minden szűrt javaslat kijelölése”
-   az összes találati oldal alkalmazható javaslatait jelöli, nem csak az aktuális 50 sort.
-5. A megerősítő ablak után a kijelölt változások alkalmazása is háttérben fut.
+   katalógust. A kijelölés kezdetben üres, de minden státuszú sorhoz van jelölőnégyzet.
+   A táblázat fejlécében lévő négyzet csak az aktuális oldalon megjelenített sorokat
+   jelöli/törli; a többi oldal kijelölését megtartja. Részleges kijelölést is mutat.
+   A „Minden szűrt alkalmazható javaslat kijelölése” gomb ezzel szemben az összes
+   találati oldal alkalmazható javaslatait jelöli.
+5. A megerősítő ablak megmutatja az alkalmazható és kihagyott kijelölt sorok számát.
+   A már alkalmazott, visszavont, hibás és cél nélküli sorokat a kijelölés önmagában
+   nem teszi újra alkalmazhatóvá. A fotók soronkénti **Alkalmazás** gombja csak az adott
+   javaslatot erősíti meg, a többi kijelölést nem cseréli le. A „Nincs biztos találat”
+   állapotú, érvényes modell–szín célú javaslat soronként és tömegesen is alkalmazható,
+   külön figyelmeztetéssel. Hiányzó modell/szín esetén előbb a javaslatot kell javítani.
+   A megerősítő ablak után a kijelölt változások alkalmazása is háttérben fut.
    A sárga folyamatjelzés alatt még ne ellenőrizze a törzset. A zöld befejezési
    üzenet mutatja, hány tétel frissült és hány alkalmazható javaslat maradt.
    Részleges alkalmazás után a többi sor továbbra is kijelölhető; a korábbi verzió
@@ -82,14 +91,20 @@ katalógus/kép feltöltése külső szolgáltatásba. Digitális, szöveges PDF
   időponttal rögzül. A régi fizikai képet nem törli. A már közzétett, ellenőrizhető
   képből a privát munkafájlok takarítása után is elvégezhető az áthelyezés.
 - A **Kép nélküli termékek** listába a munkamenet szezon/márka/rendelőlaptípus
-  hatókörének azok a modelljei kerülnek, amelyekre az aktuális fotófutás nem
-  tartalmaz modelljavaslatot. A meglévő törzsbeli képeket ez nem törli.
-  A **Kép keresése** ablakban kiválasztható a szín és a még szabad fotó.
+  hatókörének hiányzó **modell–szín párjai** kerülnek. Egy modell minden hiányzó
+  színnel külön sor; meglévő más szín nem rejti el az egész modellt.
+  A párhoz nincs az aktuális fotófutásban javaslat és aktív, nem üres törzsbeli
+  képhivatkozás sem. Visszavont és új hozzárendeléssel felváltott javaslat nem számít
+  képnek. A meglévő törzsbeli képeket ez nem törli. A keresés modellkódra, névre,
+  színkódra és színnévre is szűr.
+  A **Kép keresése** ablak a sor színét előre kiválasztja, de módosítható.
   A gyenge, meg nem erősített képi javaslat is szabad; a biztos fájlnévpárosítás,
   a kézzel mentett vagy már alkalmazott kép nem választható újra.
   A galéria fájlnévtöredékre kereshető és lapozható. A mentés naplózott javaslat,
   nem azonnali törzsfrissítés, és a következő szabad képsorszámot kapja.
 - A képválasztó mellett a feltöltött PDF releváns oldala látható, nagyítható.
+  Az oldalkép felül rögzített, a szabad képek listája külön görgethető; keskeny
+  képernyőn kisebb, felül tartott katalóguskép mellett használható a galéria.
   Először a PDF-ben talált modellhelyet használja, ennek hiányában a törzsbeli
   katalógusoldalt és a munkamenet oldaleltolását. A 120 DPI-s privát oldalképek
   a fotóelőnézet készítésekor, a háttérben keletkeznek, a futás tárhelykorlátjával.
