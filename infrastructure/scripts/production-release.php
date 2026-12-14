@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 // Combined with the pure backup helpers by deploy-production.ps1, never routed through the NAS/staging target map.
-function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false): array
+function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false, bool $prepareReferences = false, bool $prepareAddressGrants = false): array
 {
     return [
         '2026_11_23_130000_add_partner_visibility_to_products_table',
@@ -23,15 +23,18 @@ function productionReleaseMigrations(bool $prepareOrderStatusAudit = false, bool
         ...($prepareColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : []),
         ...($prepareCatalogGuards ? [basename(preorderCatalogGuardsMigrationPath(), '.php')] : []),
         ...($prepareErpApi ? [basename(preorderErpApiMigrationPath(), '.php')] : []),
+        ...($prepareReferences ? [basename(preorderReferencesMigrationPath(), '.php')] : []),
+        ...($prepareAddressGrants ? [basename(preorderAddressGrantsMigrationPath(), '.php')] : []),
     ];
 }
 
-function productionReleasePaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false): void
+function productionReleasePaths(array $paths, bool $prepareOrderStatusAudit = false, bool $prepareCatalog = false, bool $prepareColumnPresets = false, bool $prepareCatalogGuards = false, bool $prepareErpApi = false, bool $prepareReferences = false, bool $prepareAddressGrants = false): void
 {
     syncGuard(! $prepareOrderStatusAudit || (! $prepareCatalog && ! $prepareColumnPresets), 'Prepare audit migration separately');
     syncGuard(! $prepareCatalogGuards || (! $prepareOrderStatusAudit && ! $prepareCatalog && ! $prepareColumnPresets), 'Prepare catalog deletion guards separately');
     syncGuard(! $prepareErpApi || (! $prepareOrderStatusAudit && ! $prepareCatalog && ! $prepareColumnPresets && ! $prepareCatalogGuards), 'Prepare ERP order API separately');
-    $approved = array_map(fn ($name) => 'database/migrations/'.$name.'.php', productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi));
+    syncGuard(! ($prepareReferences || $prepareAddressGrants) || (! $prepareOrderStatusAudit && ! $prepareCatalog && ! $prepareColumnPresets && ! $prepareCatalogGuards && ! $prepareErpApi), 'Prepare references/address grants separately from other schema changes');
+    $approved = array_map(fn ($name) => 'database/migrations/'.$name.'.php', productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants));
     preorderReleaseCheckPaths(array_values(array_diff($paths, $approved)));
 }
 
@@ -74,6 +77,8 @@ try {
     $prepareColumnPresets = '__PREPARE_ADMIN_COLUMN_PRESETS__' === '1';
     $prepareCatalogGuards = '__PREPARE_CATALOG_DELETION_GUARDS__' === '1';
     $prepareErpApi = '__PREPARE_ERP_ORDER_API__' === '1';
+    $prepareReferences = '__PREPARE_ORDER_REFERENCE_NUMBERS__' === '1';
+    $prepareAddressGrants = '__PREPARE_PARTNER_ADDRESS_GRANTS__' === '1';
     syncGuard(in_array($mode, ['inspect', 'backup', 'deploy', 'verify', 'smoke', 'health', 'catalog-runtime'], true), 'Invalid production phase');
     syncGuard((bool) preg_match('/^[a-f0-9]{40}$/D', $expected), 'Invalid production commit');
     syncGuard((bool) preg_match('/^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/D', $runId), 'Invalid production run identifier');
@@ -102,11 +107,26 @@ try {
     // Inspect using the already deployed staging repository, without fetching into production.
     syncRead(['git', 'merge-base', '--is-ancestor', $head, $expected], $stage);
     $changes = array_filter(explode("\n", syncRead(['git', 'diff', '--name-only', $head, $expected], $stage)));
-    productionReleasePaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi);
+    productionReleasePaths($changes, $prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants);
     $applied = $db->query('SELECT migration FROM migrations ORDER BY migration')->fetchAll(PDO::FETCH_COLUMN);
     $targetFiles = array_map(fn ($file) => basename($file, '.php'), glob($stage.'/database/migrations/*.php'));
     $pending = array_values(array_diff($targetFiles, $applied));
-    syncGuard(array_diff($pending, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi)) === [], 'Unapproved pending production migration');
+    syncGuard(array_diff($pending, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants)) === [], 'Unapproved pending production migration');
+    $needsReferences = $prepareReferences && in_array(basename(preorderReferencesMigrationPath(), '.php'), $pending, true);
+    $needsAddressGrants = $prepareAddressGrants && in_array(basename(preorderAddressGrantsMigrationPath(), '.php'), $pending, true);
+    if ($prepareReferences) {
+        preorderReferencesSourceValidate(file_get_contents($stage.'/'.preorderReferencesMigrationPath()), file_get_contents($stage.'/app/Services/Orders/OrderReferenceNumbers.php'));
+    }
+    if ($prepareAddressGrants) {
+        preorderAddressGrantsMigrationValidate(file_get_contents($stage.'/'.preorderAddressGrantsMigrationPath()));
+    }
+    if ($needsReferences || $needsAddressGrants) {
+        $allowedPending = [...($needsReferences ? [basename(preorderReferencesMigrationPath(), '.php')] : []),
+            ...($needsAddressGrants ? [basename(preorderAddressGrantsMigrationPath(), '.php')] : [])];
+        syncGuard(array_diff($pending, $allowedPending) === [], 'Only the reviewed reference/address-grant migrations may be pending');
+    }
+    // Frozen again under maintenance before the backup, never a write in Check.
+    $referencePlan = $needsReferences ? preorderReferencesBaseline($db) : null;
     $needsErpApi = $prepareErpApi && in_array(basename(preorderErpApiMigrationPath(), '.php'), $pending, true);
     if ($prepareErpApi) {
         preorderErpApiMigrationValidate(file_get_contents($stage.'/'.preorderErpApiMigrationPath()));
@@ -132,7 +152,9 @@ try {
     }
     $newTables = [...($needsCatalogMigration ? ['catalog_processing_batches', 'catalog_processing_runs', 'catalog_processing_items'] : []),
         ...($needsColumnPresets ? ['admin_column_presets'] : []),
-        ...($needsErpApi ? ['erp_order_api_settings', 'erp_order_api_attempts'] : [])];
+        ...($needsErpApi ? ['erp_order_api_settings', 'erp_order_api_attempts'] : []),
+        ...($needsReferences ? ['order_reference_counters', 'order_reference_changes'] : []),
+        ...($needsAddressGrants ? ['partner_user_address_grants'] : [])];
     foreach ($newTables as $table) {
         syncGuard(! in_array($table, $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN), true), 'New production table already exists without migration');
     }
@@ -160,6 +182,7 @@ try {
         echo json_encode(['status' => 'checked', 'head' => $head, 'target' => $expected, 'maintenance' => $app->isDownForMaintenance(),
             'migrations' => count($applied), 'approved_new_migrations' => $pending,
             'changed_files' => count($changes), 'audit' => $audit, 'php_version' => PHP_VERSION,
+            'order_reference_changes_planned' => $referencePlan === null ? null : count($referencePlan['changes']),
             'catalog_directories' => $directories, 'python311' => is_executable('/opt/alt/python311/bin/python3.11'),
             'crontab' => is_executable('/usr/bin/crontab'), 'free_bytes' => disk_free_space($root),
             'quota' => syncRead(['/bin/sh', '-c', 'quota -s 2>/dev/null || true'], $root),
@@ -180,6 +203,14 @@ try {
     if ($mode === 'health') {
         syncGuard($head === $expected && ! $app->isDownForMaintenance() && $pending === [], 'Production is not ready');
         $checks = [];
+        if ($prepareReferences) {
+            preorderReferencesSchemaVerify($db);
+            $checks[] = ['order_reference_schema' => true];
+        }
+        if ($prepareAddressGrants) {
+            $db->query('SELECT id, partner_user_id, partner_address_id FROM partner_user_address_grants LIMIT 0')->closeCursor();
+            $checks[] = ['partner_address_grants_schema' => true];
+        }
         if (is_file($root.'/config/catalog-processing.php')) {
             productionCatalogCheck($root);
             syncRead([$php, 'artisan', 'catalog:doctor', '--queue-probe', '--wait=80'], $root);
@@ -219,6 +250,7 @@ try {
         syncWrite($audit.'/public-htaccess.before', file_get_contents($root.'/public/.htaccess'));
         syncRun([$php, 'artisan', 'down', '--retry=30', '--no-interaction'], 'maintenance-down', $root, $audit);
         $downStartedHere = true;
+        $referencePlan = $needsReferences ? preorderReferencesBaseline($db) : null;
         $fingerprints = [];
         $volatile = ['cache', 'cache_locks', 'sessions', 'jobs', 'job_batches', 'failed_jobs', 'password_reset_tokens', 'imports', 'exports', 'failed_import_rows', 'migrations'];
         foreach ($db->query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME")->fetchAll(PDO::FETCH_COLUMN) as $table) {
@@ -226,7 +258,12 @@ try {
                 $fingerprints[$table] = syncFingerprint($db, $table);
             }
         }
+        $ordersBefore = $referencePlan !== null ? $fingerprints['orders'] : null;
+        if ($referencePlan !== null) {
+            $fingerprints['orders'] = syncFingerprint($db, 'orders', null, null, array_column($referencePlan['changes'], 'new_reference', 'order_id'));
+        }
         $before = ['head' => $head, 'target' => $expected, 'fingerprints' => $fingerprints, 'migrations' => $applied,
+            'orders_before' => $ordersBefore,
             'env_sha256' => hash_file('sha256', $root.'/.env'), 'htaccess_sha256' => hash_file('sha256', $root.'/public/.htaccess'),
             'public_mode' => fileperms($root.'/public') & 0777, 'stage_head' => $expected,
             'product_ids' => $db->query('SELECT id FROM products ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
@@ -237,11 +274,12 @@ try {
                 'migration_fingerprint' => syncFingerprint($db, 'migrations'),
                 'batch' => (int) $db->query('SELECT MAX(batch) FROM migrations')->fetchColumn() + 1,
             ] : null,
-            'additive_preparation' => ($needsCatalogMigration || $needsColumnPresets || $needsCatalogGuards || $needsErpApi) ? [
+            'additive_preparation' => ($needsCatalogMigration || $needsColumnPresets || $needsCatalogGuards || $needsErpApi || $needsReferences || $needsAddressGrants) ? [
                 'catalog' => $needsCatalogMigration, 'column_presets' => $needsColumnPresets,
                 'catalog_guards' => $needsCatalogGuards,
                 'erp_api' => $needsErpApi,
-                'names' => [...($needsCatalogMigration ? [basename(preorderCatalogMigrationPath(), '.php')] : []), ...($needsColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : []), ...($needsCatalogGuards ? [basename(preorderCatalogGuardsMigrationPath(), '.php')] : []), ...($needsErpApi ? [basename(preorderErpApiMigrationPath(), '.php')] : [])],
+                'references' => $needsReferences, 'address_grants' => $needsAddressGrants, 'reference_plan' => $referencePlan,
+                'names' => [...($needsCatalogMigration ? [basename(preorderCatalogMigrationPath(), '.php')] : []), ...($needsColumnPresets ? [basename(preorderColumnPresetsMigrationPath(), '.php')] : []), ...($needsCatalogGuards ? [basename(preorderCatalogGuardsMigrationPath(), '.php')] : []), ...($needsErpApi ? [basename(preorderErpApiMigrationPath(), '.php')] : []), ...($needsReferences ? [basename(preorderReferencesMigrationPath(), '.php')] : []), ...($needsAddressGrants ? [basename(preorderAddressGrantsMigrationPath(), '.php')] : [])],
                 'tables' => $newTables, 'permissions' => $db->query('SELECT id FROM permissions ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'migrations' => $db->query('SELECT id FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
                 'migration_fingerprint' => syncFingerprint($db, 'migrations'),
@@ -259,7 +297,9 @@ try {
     $additivePreparation = $before['additive_preparation'] ?? null;
     syncGuard($additivePreparation === null || ((! $additivePreparation['catalog'] || $prepareCatalog) && (! $additivePreparation['column_presets'] || $prepareColumnPresets)
         && (! ($additivePreparation['catalog_guards'] ?? false) || $prepareCatalogGuards)
-        && (! ($additivePreparation['erp_api'] ?? false) || $prepareErpApi)), 'Resume requires the reviewed schema preparation options');
+        && (! ($additivePreparation['erp_api'] ?? false) || $prepareErpApi)
+        && (! ($additivePreparation['references'] ?? false) || $prepareReferences)
+        && (! ($additivePreparation['address_grants'] ?? false) || $prepareAddressGrants)), 'Resume requires the reviewed schema preparation options');
     syncGuard($auditPreparation === null || $prepareOrderStatusAudit, 'Resume requires the explicit audit migration option');
     syncGuard($before['target'] === $expected && ($head === $expected || $head === $before['head']), 'Backup and installed commit mismatch');
     syncGuard(hash_file('sha256', $root.'/.env') === $before['env_sha256'] && hash_file('sha256', $root.'/public/.htaccess') === $before['htaccess_sha256'], 'Runtime configuration changed');
@@ -271,7 +311,16 @@ try {
         $suffix = '-'.bin2hex(random_bytes(3));
         syncRun([$php, 'artisan', 'optimize:clear', '--no-interaction'], 'optimize-clear'.$suffix, $root, $audit);
         $files = array_map(fn ($f) => basename($f, '.php'), glob($root.'/database/migrations/*.php'));
-        syncGuard(array_diff($files, $applied, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi)) === [], 'Unapproved pending migration');
+        syncGuard(array_diff($files, $applied, productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants)) === [], 'Unapproved pending migration');
+        if ($prepareReferences) {
+            preorderReferencesSourceValidate(file_get_contents($root.'/'.preorderReferencesMigrationPath()), file_get_contents($root.'/app/Services/Orders/OrderReferenceNumbers.php'));
+            if ($needsReferences) {
+                syncGuard(app(\App\Services\Orders\OrderReferenceNumbers::class)->conversionPlan() == $additivePreparation['reference_plan'], 'Application reference plan differs from frozen production baseline');
+            }
+        }
+        if ($prepareAddressGrants) {
+            preorderAddressGrantsMigrationValidate(file_get_contents($root.'/'.preorderAddressGrantsMigrationPath()));
+        }
         if ($prepareErpApi) {
             preorderErpApiMigrationValidate(file_get_contents($root.'/'.preorderErpApiMigrationPath()));
         }
@@ -326,7 +375,7 @@ try {
             $get('/partner/login');
             $admin = User::role('super_admin')->first();
             syncGuard($admin !== null, 'No super admin for smoke check');
-            foreach (['/admin/products', '/admin/pricing-parameters', '/admin/pricing-product-overview', '/admin/pricing-huf-retail-calculations'] as $path) {
+            foreach (['/admin/products', '/admin/pricing-parameters', '/admin/pricing-product-overview', '/admin/pricing-huf-retail-calculations', '/admin/erp-partner-pool', '/admin/partner-users'] as $path) {
                 $get($path, $admin);
             }
             if ($prepareErpApi) {
@@ -395,11 +444,19 @@ try {
         sort($actualTables);
         syncGuard($expectedTables === $actualTables, 'Unexpected production schema');
         foreach ($additivePreparation['tables'] as $table) {
-            if (($additivePreparation['erp_api'] ?? false) && $table === 'erp_order_api_settings') {
+            if (($additivePreparation['references'] ?? false) && in_array($table, ['order_reference_counters', 'order_reference_changes'], true)) {
+                continue; // Populated rows must match the frozen plan exactly, below.
+            } elseif (($additivePreparation['erp_api'] ?? false) && $table === 'erp_order_api_settings') {
                 preorderErpApiInitialSettingsValidate($db->query('SELECT id, is_enabled, endpoint_url, authorization_header, revision, updated_by FROM erp_order_api_settings')->fetchAll(PDO::FETCH_ASSOC));
             } else {
                 syncGuard((int) $db->query('SELECT COUNT(*) FROM `'.$table.'`')->fetchColumn() === 0, 'Unexpected initial production data');
             }
+        }
+        if ($additivePreparation['references'] ?? false) {
+            preorderReferencesRowsValidate($additivePreparation['reference_plan'],
+                $db->query('SELECT * FROM order_reference_changes ORDER BY order_id')->fetchAll(PDO::FETCH_ASSOC),
+                $db->query('SELECT * FROM order_reference_counters ORDER BY prefix')->fetchAll(PDO::FETCH_ASSOC));
+            preorderReferencesSchemaVerify($db);
         }
     }
     if ($auditPreparation !== null) {
@@ -417,7 +474,7 @@ try {
         syncGuard($expectedTables === $actualTables && (int) $db->query('SELECT COUNT(*) FROM order_status_logs')->fetchColumn() === 0, 'Unexpected audit schema/data changes');
     }
     $nowApplied = $db->query('SELECT migration FROM migrations ORDER BY migration')->fetchAll(PDO::FETCH_COLUMN);
-    syncGuard(array_diff($before['migrations'], $nowApplied) === [] && array_diff($nowApplied, $before['migrations'], productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi)) === [], 'Unexpected migration history changes');
+    syncGuard(array_diff($before['migrations'], $nowApplied) === [] && array_diff($nowApplied, $before['migrations'], productionReleaseMigrations($prepareOrderStatusAudit, $prepareCatalog, $prepareColumnPresets, $prepareCatalogGuards, $prepareErpApi, $prepareReferences, $prepareAddressGrants)) === [], 'Unexpected migration history changes');
     if ($prepareCatalogGuards) {
         preorderCatalogGuardsVerify($db);
         preorderCatalogGuardsProbe($db);
@@ -436,7 +493,9 @@ try {
         }
     }
     syncRun([$php, 'artisan', 'up', '--no-interaction'], 'maintenance-up-'.bin2hex(random_bytes(3)), $root, $audit);
-    $result = ['status' => 'verified_live', 'commit' => $expected, 'unchanged_business_tables' => count($before['fingerprints']),
+    $referenceCount = count($additivePreparation['reference_plan']['changes'] ?? []);
+    $result = ['status' => 'verified_live', 'commit' => $expected, 'unchanged_business_tables' => count($before['fingerprints']) - (int) ($referenceCount > 0),
+        'order_references_changed' => $referenceCount,
         'migrations' => count($nowApplied), 'existing_products_visible' => count($before['product_ids']), 'backup' => $audit.'/database-before.sql.gz'];
     syncWrite($audit.'/verified-'.bin2hex(random_bytes(3)).'.json', json_encode($result, JSON_THROW_ON_ERROR));
     echo json_encode($result, JSON_THROW_ON_ERROR).PHP_EOL;

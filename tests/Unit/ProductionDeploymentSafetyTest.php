@@ -201,4 +201,78 @@ class ProductionDeploymentSafetyTest extends TestCase
         self::assertSame(1, substr_count($assembled, 'use Symfony\\Component\\Process\\Process;'));
         self::assertNotEmpty(token_get_all($assembled, TOKEN_PARSE));
     }
+
+    public function test_references_and_address_grants_need_their_individual_explicit_flags(): void
+    {
+        $allowed = productionReleaseMigrations(prepareReferences: true, prepareAddressGrants: true);
+        self::assertSame([basename(preorderReferencesMigrationPath(), '.php'), basename(preorderAddressGrantsMigrationPath(), '.php')],
+            array_values(array_diff($allowed, productionReleaseMigrations())));
+        productionReleasePaths([preorderReferencesMigrationPath(), preorderAddressGrantsMigrationPath()], prepareReferences: true, prepareAddressGrants: true);
+        foreach ([preorderReferencesMigrationPath(), preorderAddressGrantsMigrationPath()] as $path) {
+            try {
+                productionReleasePaths([$path]);
+                self::fail('Migration was allowed without its option');
+            } catch (DomainException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->expectException(DomainException::class);
+        productionReleasePaths([preorderAddressGrantsMigrationPath()], prepareReferences: true);
+    }
+
+    public function test_reference_and_grant_options_cannot_allow_unreviewed_migrations_or_configuration_changes(): void
+    {
+        foreach (['database/migrations/unreviewed.php', '.env', 'public/.htaccess', 'composer.lock'] as $path) {
+            try {
+                productionReleasePaths([$path], prepareReferences: true, prepareAddressGrants: true);
+                self::fail('Unreviewed production path accepted');
+            } catch (DomainException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function test_reference_and_grant_pair_is_isolated_from_other_preparations(): void
+    {
+        foreach (['prepareOrderStatusAudit', 'prepareCatalog', 'prepareColumnPresets', 'prepareCatalogGuards', 'prepareErpApi'] as $option) {
+            try {
+                productionReleasePaths([], ...[$option => true, 'prepareReferences' => true, 'prepareAddressGrants' => true]);
+                self::fail('Unrelated preparation accepted');
+            } catch (DomainException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function test_reference_and_grant_additions_allow_only_two_migration_rows_and_no_permissions(): void
+    {
+        $preparation = ['catalog' => false, 'references' => true, 'address_grants' => true, 'batch' => 42,
+            'names' => [basename(preorderReferencesMigrationPath(), '.php'), basename(preorderAddressGrantsMigrationPath(), '.php')]];
+        productionReleaseAdditiveRows('permissions', [['id' => 1]], [1], $preparation);
+        productionReleaseAdditiveRows('migrations', [
+            ['id' => 1], ['id' => 2, 'migration' => $preparation['names'][0], 'batch' => 42],
+            ['id' => 3, 'migration' => $preparation['names'][1], 'batch' => 42],
+        ], [1], $preparation);
+        try {
+            productionReleaseAdditiveRows('migrations', [['id' => 2, 'migration' => $preparation['names'][0], 'batch' => 42]], [1], $preparation);
+            self::fail('Missing migration accepted');
+        } catch (DomainException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->expectException(DomainException::class);
+        productionReleaseAdditiveRows('permissions', [['id' => 1], ['id' => 2, 'name' => 'Unexpected']], [1], $preparation);
+    }
+
+    public function test_production_reference_rollout_freezes_and_validates_the_plan_without_copying_test_data(): void
+    {
+        $template = file_get_contents(dirname(__DIR__, 2).'/infrastructure/scripts/production-release.php');
+        self::assertStringContainsString('preorderReferencesBaseline($db)', $template);
+        self::assertStringContainsString("array_column(\$referencePlan['changes'], 'new_reference', 'order_id')", $template);
+        self::assertStringContainsString("->conversionPlan() == \$additivePreparation['reference_plan']", $template);
+        self::assertStringContainsString("preorderReferencesRowsValidate(\$additivePreparation['reference_plan']", $template);
+        self::assertStringContainsString('preorderReferencesSchemaVerify($db)', $template);
+        self::assertStringContainsString('preorderAddressGrantsMigrationValidate(', $template);
+        self::assertStringNotContainsString('RefreshStagingFromProduction', $template);
+        self::assertStringNotContainsString('Http::post', $template);
+    }
 }

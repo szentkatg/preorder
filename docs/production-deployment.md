@@ -18,6 +18,37 @@ partneroldali láthatóság, exkluzivitás, főcsoportkód-minta. A láthatósá
 a már meglévő termékek új mezőjét igazra állítja; más meglévő oszlop nem változik.
 Új migrációkhoz a telepítési szabály külön kódellenőrzése szükséges.
 
+## PR-hivatkozások és címenkénti kiegészítő hozzáférések
+
+Két külön, fájlnévvel és SHA256-tal rögzített kapcsoló, amelyek egymással
+kombinálhatók, más séma-előkészítéssel nem:
+
+```powershell
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Check -Commit A_TESZTEN_FUTO_COMMIT -PrepareOrderReferenceNumbers -PreparePartnerAddressGrants
+powershell.exe -NoProfile -File infrastructure/scripts/deploy-production.ps1 -Mode Deploy -Commit A_TESZTEN_FUTO_COMMIT -PrepareOrderReferenceNumbers -PreparePartnerAddressGrants
+```
+
+Kizárólag a `2026_12_14_100000_limit_order_references_and_assign_partner_numbers`
+és `2026_12_14_150000_create_partner_user_address_grants_table` migrációk
+engedélyezettek. A hivatkozásszámozó szolgáltatás tartalma is SHA256-tal rögzített.
+A Check csak olvasással ellenőrzi a partnerkódokat, a sorszámkapacitást és a
+folyamatban lévő ERP-küldések hiányát; kiírja a tervezett hivatkozáscserék számát.
+
+Maintenance alatt a telepítő újra elkészíti és privát mentésbe rögzíti a pontos
+régi–új tervet. A migráció csak e terv szerinti `orders.reference_number`
+változtatásokat végezheti el. Az összes többi rendelési mező, rendelési tétel,
+felhasználó, jelszó, jogosultság és meglévő üzleti tábla teljes tartalmi lenyomata
+változatlan kell maradjon. A számláló- és megfeleltetéstáblát a tervhez hasonlítja,
+a hivatkozásmező `VARCHAR(12)` típusát ellenőrzi. Az ERP-küldési napló régi
+hivatkozásai nem íródnak át; korábbi ERP-rendelést nem módosít és nem küld újra.
+
+A címenkénti hozzáférési tábla üresen készül el. Nincs automatikus fióklétrehozás
+vagy címcsatolás, új jogosultság vagy szerepkör-hozzárendelés. A belső HTTP-próba
+a partnerpool és partnerfelhasználók adminoldalát, valamint mindhárom partneroldali
+szerepkör rendeléseit is ellenőrzi, megmaradó adatírás nélkül. Megszakítás utáni
+Resume ugyanazokat a konkrét kapcsolókat igényli; részleges MySQL DDL-hiba után
+előbb külön diagnózis szükséges, nem vak újrafuttatás.
+
 ## ERP rendelés API első éles telepítése
 
 Külön, más séma-előkészítéssel nem kombinálható kapcsoló:
