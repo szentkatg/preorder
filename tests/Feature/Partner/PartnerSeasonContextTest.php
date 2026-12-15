@@ -608,12 +608,13 @@ class PartnerSeasonContextTest extends TestCase
         $beforeItems = OrderItem::orderBy('id')->get()->toArray();
         $huId = Language::where('code', 'HU')->value('id');
         $page = Livewire::test($component, $params)->assertSuccessful()->assertSet('interfaceLanguageId', $huId)
-            ->assertSeeHtml('wire:model.live="interfaceLanguageId"');
+            ->assertSeeHtml('wire:model.live="interfaceLanguageId"')->assertSeeHtml(asset('images/flags/hu.svg'));
         if ($component === OrderSelector::class) {
             $page->set('referenceNumber', 'UNSAVED-REFERENCE');
         }
         $page->set('interfaceLanguageId', $this->english->id)->assertHasNoErrors()->assertSee('Language')
             ->assertSee('English brand')->assertSee('English bags')
+            ->assertSeeHtml(asset('images/flags/gb.svg'))->assertDontSeeHtml(asset('images/flags/hu.svg'))
             ->assertDispatched('partner-interface-language-changed', locale: 'en');
         $this->assertSame('en', session('partner.locale'));
         $this->assertSame($this->english->id, session('partner.language_id'));
@@ -624,7 +625,8 @@ class PartnerSeasonContextTest extends TestCase
         } else {
             $page->assertSet('order.id', $order->id);
         }
-        $page->set('interfaceLanguageId', $huId)->assertHasNoErrors()->assertSee('Nyelv');
+        $page->set('interfaceLanguageId', $huId)->assertHasNoErrors()->assertSee('Nyelv')
+            ->assertSeeHtml(asset('images/flags/hu.svg'))->assertDontSeeHtml(asset('images/flags/gb.svg'));
         $this->assertSame($beforeOrders, Order::orderBy('id')->get()->toArray());
         $this->assertSame($beforeItems, OrderItem::orderBy('id')->get()->toArray());
     }

@@ -52,6 +52,18 @@ class PartnerLoginSeasonModalTest extends TestCase
             ->call('login')->assertHasNoErrors()->assertSet('password', '')->assertRedirect(route('partner.login'));
     }
 
+    public function test_language_flags_follow_the_selected_language_on_login_and_in_the_season_modal(): void
+    {
+        $hu = Language::where('code', 'HU')->value('id');
+        $en = Language::where('code', 'EN')->value('id');
+        $page = Livewire::test(Login::class)->set('languageId', $hu)->assertSeeHtml(asset('images/flags/hu.svg'));
+        $page->set('languageId', $en)->assertSeeHtml(asset('images/flags/gb.svg'))
+            ->assertDontSeeHtml(asset('images/flags/hu.svg'))->assertSeeHtml('wire:model.live="languageId"');
+        $this->signIn();
+        $modal = Livewire::test(Login::class)->assertSet('showSeasonModal', true)->assertSeeHtml(asset('images/flags/gb.svg'));
+        $modal->set('languageId', $hu)->assertSeeHtml(asset('images/flags/hu.svg'))->assertDontSeeHtml(asset('images/flags/gb.svg'));
+    }
+
     public function test_credentials_are_first_and_authentication_does_not_implicitly_select_a_season(): void
     {
         $page = Livewire::test(Login::class)->assertDontSeeHtml('data-login-season-modal')->assertDontSeeHtml('id="partner-season"');
