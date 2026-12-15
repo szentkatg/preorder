@@ -20,14 +20,9 @@
         </div>
     @endif
 
-    <div class="flex items-center gap-6 text-sm">
+    <div class="flex flex-wrap items-center gap-3 text-sm">
+        <a href="{{ route('partner.orders.select', ['tab' => 'summary']) }}" wire:navigate class="rounded border border-slate-300 bg-slate-50 px-3 py-2 font-semibold" data-back-to-orders>{{ __('partner.back_to_orders') }}</a>
         <a href="{{ route('partner.seasons.select') }}" wire:navigate class="rounded border bg-amber-50 px-3 py-2 font-semibold">{{ __('partner.change_season') }}</a>
-        <a
-            href="{{ route('partner.orders.select', ['tab' => 'summary']) }}"
-            class="font-semibold text-blue-600 hover:underline"
-        >
-            ← {{ __('partner.catalog_groups') }}
-        </a>
     </div>
 
     <div class="mb-4 rounded-lg border bg-white p-4 text-sm shadow-sm">
@@ -83,12 +78,36 @@
             {{ __('partner.summary_description') }}
         </div>
 
+        @php
+            $displayLists = $this->displayPriceLists;
+            $defaultList = $orders->first()?->priceList;
+            $currentList = $selectedDisplayPriceListId ? $displayLists->firstWhere('id', (int) $selectedDisplayPriceListId) : $defaultList;
+        @endphp
+        <div class="mt-4 rounded border bg-sky-50 p-3" data-summary-price-list>
+            @if ($displayLists->count() > 1)
+                <label class="block text-sm font-semibold">
+                    {{ __('partner.summary_price_list_label') }}
+                    <select wire:model.live="selectedDisplayPriceListId" wire:loading.attr="disabled" wire:target="selectedDisplayPriceListId"
+                        class="mt-1 block w-full max-w-xl rounded border border-slate-300 bg-white px-3 py-2 font-normal">
+                        <option value="" @selected(! $selectedDisplayPriceListId)>{{ __('partner.summary_price_list_default', ['code' => $defaultList?->code ?? '—']) }}</option>
+                        @foreach ($displayLists as $list)
+                            <option value="{{ $list->id }}" @selected((int) $selectedDisplayPriceListId === (int) $list->id)>{{ $list->code }} — {{ $list->translate('name') }} ({{ $list->currency?->code }})</option>
+                        @endforeach
+                    </select>
+                </label>
+                <p class="mt-2 text-xs text-slate-600">{{ __('partner.summary_price_list_hint') }}</p>
+            @endif
+            <p class="mt-2 text-sm">{{ __('partner.price_list') }}: <strong>{{ $currentList?->code ?? '—' }} ({{ $currentList?->currency?->code ?? '—' }})</strong></p>
+            @error('selectedDisplayPriceListId') <p role="alert" class="mt-2 text-sm text-red-700">{{ $message }}</p> @enderror
+            <p wire:loading wire:target="selectedDisplayPriceListId" role="status" class="mt-2 text-sm">{{ __('partner.loading') }}</p>
+        </div>
+
         <div class="mt-4">
             <button
                 type="button"
                 wire:click="exportExcel"
                 wire:loading.attr="disabled"
-                wire:target="exportExcel"
+                wire:target="exportExcel,selectedDisplayPriceListId"
                 class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
             >
                 {{ __('partner.excel_export') }}

@@ -2,6 +2,10 @@
 
 // lang/en/partner.php
 return [
+    'summary_price_list_label' => 'Summary price list',
+    'summary_price_list_default' => 'Default price list (:code)',
+    'summary_price_list_hint' => 'Only wholesale/distributor price lists assigned to your accessible active addresses can be selected. This selection applies to the summary and its Excel export; orders remain unchanged.',
+    'summary_price_list_invalid' => 'This price list is not available. Choose one of your accessible price lists.',
     'import_sku_not_available' => 'This item cannot be ordered on this order sheet (hidden, inactive, missing, or belonging to another season/brand/order sheet). Any existing quantity was left unchanged.',
     'help' => 'Help',
     'update_notice_title' => 'The partner portal has been updated',
@@ -300,7 +304,7 @@ return [
     // summaray tábla fordítása
 
     'summary_order_sheet' => 'Summary order sheet',
-    'summary_description' => 'The summary contains the combined quantities of all addresses belonging to the partner for the selected season, brand and order sheet type.',
+    'summary_description' => 'The summary combines quantities from the selected orders for the same season, brand and order sheet type.',
     'summary_export' => 'Excel export',
     'summary_all_partner_addresses' => 'All partner addresses',
     'all_addresses' => 'All addresses',

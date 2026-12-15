@@ -1,5 +1,7 @@
 <div class="max-w-7xl mx-auto p-6">
 
+    <a href="{{ route('partner.orders.select', ['tab' => 'summary']) }}" wire:navigate class="mb-4 inline-block rounded border border-slate-300 bg-slate-50 px-3 py-2 font-semibold">{{ __('partner.back_to_orders') }}</a>
+
     <div class="mb-8">
         <h1 class="text-3xl font-bold">
             {{ $season->translate('name') }} / {{ $brand->translate('name') }} / {{ $type->translate('name') }}
@@ -11,7 +13,7 @@
     </div>
 
     <h2 class="text-xl font-semibold mb-4">
-        Katalóguscsoportok
+        {{ __('partner.catalog_groups') }}
     </h2>
 
     <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-4">

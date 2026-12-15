@@ -2,6 +2,10 @@
 
 // lang/hu/partner.php
 return [
+    'summary_price_list_label' => 'Az összesítés árlistája',
+    'summary_price_list_default' => 'Alapértelmezett árlista (:code)',
+    'summary_price_list_hint' => 'Csak az elérhető, aktív címeidhez rendelt nagyker/disztribútor árlisták választhatók. A választás az összesítésre és annak Excel-exportjára érvényes; a rendelések nem változnak.',
+    'summary_price_list_invalid' => 'Ez az árlista nem választható. Válassz az elérhető árlisták közül.',
     'import_sku_not_available' => 'A cikk nem rendelhető ezen a rendelőlapon (rejtett, inaktív, nem található vagy másik szezonhoz/márkához/rendelőlaphoz tartozik). A meglévő mennyiséget nem módosítottuk.',
     'help' => 'Súgó',
     'update_notice_title' => 'Frissült a partnerportál',
@@ -300,7 +304,7 @@ return [
 
     // summaray tábla fordítása
     'summary_order_sheet' => 'Összesítő rendelőlap',
-    'summary_description' => 'Az összesítő az adott partnerhez tartozó összes cím azonos szezonú, márkájú és rendelőlap típusú rendeléseit mutatja összevonva.',
+    'summary_description' => 'Az összesítő a kiválasztott, azonos szezonú, márkájú és rendelőlaptípusú rendelések mennyiségeit mutatja összevonva.',
     'summary_export' => 'Excel export',
     'no_images_uploaded' => 'Ehhez a modellhez nincs kép feltöltve.',
     'product_images' => 'Termékképek',

@@ -3,6 +3,7 @@
 namespace App\Exports;
 
 use App\Models\Order;
+use App\Models\PriceList;
 use App\Models\PriceListItem;
 use App\Models\Product;
 use Maatwebsite\Excel\Concerns\FromArray;
@@ -57,7 +58,7 @@ class PartnerOrderSummaryMatrixExport extends DefaultValueBinder implements From
 
     protected Order $order;
 
-    public function __construct($orders)
+    public function __construct($orders, protected ?PriceList $displayPriceList = null)
     {
         $this->orders = $orders->values();
         $this->order = $this->orders->first();
@@ -155,7 +156,8 @@ class PartnerOrderSummaryMatrixExport extends DefaultValueBinder implements From
         $addressName = __('partner.all_addresses');
         $fullAddress = __('partner.summary_all_partner_addresses');
 
-        $retailPriceListId = $order->priceList?->retail_price_list_id;
+        $priceList = $this->displayPriceList ?? $order->priceList;
+        $retailPriceListId = $priceList?->retail_price_list_id;
         $allowAssortmentOrder = false;
 
         $orderItems = $this->orders
@@ -185,9 +187,9 @@ class PartnerOrderSummaryMatrixExport extends DefaultValueBinder implements From
         $rows[] = [
             '',
             __('partner.price_list'),
-            $order->priceList?->translate('name', $this->translationLanguageId($order)),
+            $priceList?->translate('name', $this->translationLanguageId($order)),
             __('partner.currency'),
-            $order->priceList?->currency?->code,
+            $priceList?->currency?->code,
         ];
         $rows[] = ['', __('partner.full_order')];
         $rows[] = ['', __('partner.total_quantity'), ''];
@@ -408,7 +410,7 @@ class PartnerOrderSummaryMatrixExport extends DefaultValueBinder implements From
                 foreach ($matrixProducts as $product) {
                     $wholesalePrice = $this->getProductPrice(
                         $product->id,
-                        $order->price_list_id,
+                        $priceList?->id,
                         $order->season_id
                     );
 

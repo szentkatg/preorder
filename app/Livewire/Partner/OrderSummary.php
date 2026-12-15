@@ -7,11 +7,18 @@ use App\Livewire\Partner\Concerns\RequiresVisiblePartnerSeason;
 use App\Models\Brand;
 use App\Models\Order;
 use App\Models\OrderSheetType;
+use App\Models\PartnerUser;
+use App\Models\PriceList;
 use App\Models\PriceListItem;
 use App\Models\Product;
 use App\Models\Season;
+use App\Services\Partner\OrderSummaryPriceLists;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Maatwebsite\Excel\Facades\Excel;
 
@@ -25,6 +32,7 @@ class OrderSummary extends Component
 
     public OrderSheetType $orderSheetType;
 
+    #[Locked]
     public $orders;
 
     public string $catalogGroupName = '';
@@ -45,9 +53,18 @@ class OrderSummary extends Component
 
     public bool $showAllCatalogGroups = true;
 
+    #[Locked]
     public ?int $priceListId = null;
 
+    #[Locked]
     public ?int $retailPriceListId = null;
+
+    #[Locked]
+    public string $displayCurrencySymbol = '';
+
+    public $selectedDisplayPriceListId = null;
+
+    protected ?array $productPriceCache = null;
 
     public function mount(
         Season $season,
@@ -64,9 +81,9 @@ class OrderSummary extends Component
         $this->brand = $brand;
         $this->orderSheetType = $orderSheetType;
 
-        $partnerUser = auth('partner')->user();
+        $partnerUser = PartnerUser::find(auth('partner')->id());
 
-        abort_unless($partnerUser, 403);
+        abort_unless($partnerUser?->active, 403);
 
         $selectedOrderIds = collect(explode(',', (string) request('orders')))
             ->filter()
@@ -88,7 +105,7 @@ class OrderSummary extends Component
                 'partnerAddress.language',
                 'priceList.currency',
             ])
-            ->get();
+            ->orderBy('id')->get();
 
         abort_if(
             $this->orders->isEmpty()
@@ -104,11 +121,8 @@ class OrderSummary extends Component
 
         $checkpoint = microtime(true);
 
-        $firstOrder = $this->orders->first();
-
-        $this->priceListId = $firstOrder?->price_list_id;
-        $this->retailPriceListId = $firstOrder?->priceList?->retail_price_list_id;
         $this->setPartnerLocale();
+        $this->setDisplayPriceContext();
         $this->loadExistingQuantities();
 
         Log::info('OrderSummary timing: quantities loaded', [
@@ -141,6 +155,80 @@ class OrderSummary extends Component
         Log::info('OrderSummary timing: mount finished', [
             'seconds' => round(microtime(true) - $startedAt, 3),
         ]);
+    }
+
+    public function hydrate(): void
+    {
+        $this->authorizeSummaryOrders();
+        try {
+            $this->selectedDisplayPriceList();
+        } catch (ValidationException) {
+            abort(403);
+        }
+    }
+
+    protected function authorizeSummaryOrders(): void
+    {
+        $this->assertPartnerSeasonVisible();
+        $user = PartnerUser::find(auth('partner')->id());
+        abort_unless($user?->active, 403);
+        $ids = $this->orders->modelKeys();
+        $orders = $user->accessibleOrdersQuery()->whereKey($ids)->where('season_id', $this->season->id)
+            ->where('brand_id', $this->brand->id)->where('order_sheet_type_id', $this->orderSheetType->id)
+            ->with(['partnerAddress.language', 'priceList.currency'])->orderBy('id')->get();
+        abort_if($ids === [] || $orders->count() !== count($ids), 403);
+        $this->orders = $orders;
+    }
+
+    public function getDisplayPriceListsProperty(): Collection
+    {
+        $user = PartnerUser::find(auth('partner')->id());
+        abort_unless($user?->active, 403);
+
+        return app(OrderSummaryPriceLists::class)->forUser($user)->with('currency')->orderBy('code')->get();
+    }
+
+    protected function selectedDisplayPriceList(): ?PriceList
+    {
+        $id = $this->selectedDisplayPriceListId;
+        if ($id === null || $id === '') {
+            return null;
+        }
+        Validator::make(['selectedDisplayPriceListId' => $id], ['selectedDisplayPriceListId' => ['integer', 'min:1']],
+            ['selectedDisplayPriceListId.integer' => __('partner.summary_price_list_invalid'),
+                'selectedDisplayPriceListId.min' => __('partner.summary_price_list_invalid')])->validate();
+        $lists = $this->displayPriceLists;
+        $list = $lists->firstWhere('id', (int) $id);
+        if ($lists->count() < 2 || ! $list) {
+            throw ValidationException::withMessages(['selectedDisplayPriceListId' => __('partner.summary_price_list_invalid')]);
+        }
+
+        return $list;
+    }
+
+    protected function setDisplayPriceContext(): void
+    {
+        $list = $this->selectedDisplayPriceList() ?? $this->orders->first()?->priceList;
+        $this->priceListId = $list?->id;
+        $this->retailPriceListId = $list?->retail_price_list_id;
+        $this->displayCurrencySymbol = $list?->currency?->symbol ?? $list?->currency?->code ?? '';
+        $this->productPriceCache = null;
+    }
+
+    public function updatedSelectedDisplayPriceListId(): void
+    {
+        $this->authorizeSummaryOrders();
+        $previousId = $this->priceListId;
+        try {
+            $this->setDisplayPriceContext();
+        } catch (ValidationException $exception) {
+            $this->selectedDisplayPriceListId = $previousId === $this->orders->first()?->price_list_id ? null : $previousId;
+            throw $exception;
+        }
+        $this->resetValidation('selectedDisplayPriceListId');
+        $this->loadExistingQuantities();
+        $this->buildMatrixGroups();
+        $this->calculateMatrixTotals();
     }
 
     protected function setPartnerLocale(): void
@@ -476,23 +564,26 @@ class OrderSummary extends Component
             return 0;
         }
 
-        return (float) (
-            PriceListItem::query()
-                ->where('price_list_id', $priceListId)
-                ->where('product_id', $productId)
-                ->where('season_id', $this->season->id)
-                ->value('net_price') ?? 0
-        );
+        if ($this->productPriceCache === null) {
+            $this->productPriceCache = [];
+            foreach (PriceListItem::whereIn('price_list_id', array_filter([$this->priceListId, $this->retailPriceListId]))
+                ->where('season_id', $this->season->id)->orderBy('id')->get(['product_id', 'price_list_id', 'net_price']) as $row) {
+                $this->productPriceCache[$row->price_list_id.':'.$row->product_id] ??= (float) $row->net_price;
+            }
+        }
+
+        return $this->productPriceCache[$priceListId.':'.$productId] ?? 0;
     }
 
     public function getCurrencySymbol(): string
     {
-        return $this->orders->first()?->priceList?->currency?->symbol ?? '';
+        return $this->displayCurrencySymbol;
     }
 
     public function exportExcel()
     {
-        $export = new PartnerOrderSummaryMatrixExport($this->orders);
+        $this->authorizeSummaryOrders();
+        $export = new PartnerOrderSummaryMatrixExport($this->orders, $this->selectedDisplayPriceList());
 
         return Excel::download(
             $export,
