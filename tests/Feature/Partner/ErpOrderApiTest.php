@@ -723,7 +723,7 @@ class ErpOrderApiTest extends TestCase
     }
 
     #[DataProvider('tlsVerificationCases')]
-    public function test_tls_exception_is_limited_to_the_exact_approved_staging_endpoint(string $environment, string $url, bool $verify): void
+    public function test_tls_exception_is_limited_to_the_exact_approved_endpoint_and_environment(string $environment, string $url, bool $verify): void
     {
         $this->app->detectEnvironment(fn () => $environment);
         ErpOrderApiSetting::current()->update(['endpoint_url' => $url]);
@@ -745,6 +745,14 @@ class ErpOrderApiTest extends TestCase
         return [
             'approved staging endpoint' => ['staging', 'https://194.149.43.250/api/Order/create', false],
             'approved staging endpoint explicit port' => ['staging', 'https://194.149.43.250:443/api/Order/create', false],
+            'approved staging extended IP endpoint' => ['staging', 'https://194.149.43.250:19620/api/OrderExt/createext', false],
+            'approved staging extended domain endpoint' => ['staging', 'https://cloud7.erp2u.hu:19620/api/Order/createext', false],
+            'approved production extended IP endpoint' => ['production', 'https://194.149.43.250:19620/api/OrderExt/createext', false],
+            'approved production extended domain endpoint' => ['production', 'https://cloud7.erp2u.hu:19620/api/Order/createext', false],
+            'local extended IP retains verification' => ['local', 'https://194.149.43.250:19620/api/OrderExt/createext', true],
+            'local extended domain retains verification' => ['local', 'https://cloud7.erp2u.hu:19620/api/Order/createext', true],
+            'testing extended IP retains verification' => ['testing', 'https://194.149.43.250:19620/api/OrderExt/createext', true],
+            'testing extended domain retains verification' => ['testing', 'https://cloud7.erp2u.hu:19620/api/Order/createext', true],
             'production retains verification' => ['production', 'https://194.149.43.250/api/Order/create', true],
             'production explicit port retains verification' => ['production', 'https://194.149.43.250:443/api/Order/create', true],
             'local retains verification' => ['local', 'https://194.149.43.250/api/Order/create', true],
@@ -754,6 +762,13 @@ class ErpOrderApiTest extends TestCase
             'other staging path' => ['staging', 'https://194.149.43.250/api/Order/other', true],
             'staging query is not allowlisted' => ['staging', 'https://194.149.43.250/api/Order/create?other=1', true],
             'similar staging host is not allowlisted' => ['staging', 'https://194.149.43.250.other.test/api/Order/create', true],
+            'extended IP other port' => ['staging', 'https://194.149.43.250:443/api/OrderExt/createext', true],
+            'extended domain other port' => ['production', 'https://cloud7.erp2u.hu:443/api/Order/createext', true],
+            'extended IP other path' => ['production', 'https://194.149.43.250:19620/api/Order/createext', true],
+            'extended domain other path' => ['staging', 'https://cloud7.erp2u.hu:19620/api/OrderExt/createext', true],
+            'extended IP query' => ['production', 'https://194.149.43.250:19620/api/OrderExt/createext?other=1', true],
+            'extended domain query' => ['staging', 'https://cloud7.erp2u.hu:19620/api/Order/createext?other=1', true],
+            'extended similar domain' => ['production', 'https://cloud7.erp2u.hu.other.test:19620/api/Order/createext', true],
         ];
     }
 

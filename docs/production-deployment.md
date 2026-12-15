@@ -67,7 +67,9 @@ Az üres küldési napló mellett a beállítástábla egyetlen kikapcsolt, URL 
 nélküli kezdősora megengedett. A teszt hitelesítését vagy beállításait nem másoljuk.
 Resume esetén ugyanez a kapcsoló szükséges. A belső HTTP-próba megnyitja az admin
 ERP API-oldalt is, de nem küld POST-ot az ERP-nek. Az éles tanúsítványellenőrzés
-bekapcsolva marad; a teszt kivétele élesre nem terjed ki.
+alapértelmezetten bekapcsolva marad; a korábbi 443-as tesztkivétel élesre nem
+terjed ki. A 2026-12-15-én külön jóváhagyott két pontos 19620-as URL kivétele
+élesben is érvényes; a címeket és korlátozásokat a `docs/erp-order-api.md` rögzíti.
 
 ## Katalógusfeldolgozás és névvel mentett oszlopnézetek első kiadása
 
