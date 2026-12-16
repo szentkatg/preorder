@@ -18,8 +18,18 @@ Admin: **Rendszerbeállítások → ERP rendelés API**.
   nem tesszük az oldal HTML-jébe vagy Livewire-állapotába. Üresen hagyva megmarad.
 - Csak megbízható ERP-végpontot szabad megadni. A POST-ot az alkalmazásszerver
   küldi, TLS-ellenőrzéssel, átirányítás és automatikus újrapróbálás nélkül.
-  Kapcsolódási időkorlát: 5 másodperc; teljes kérés: 30 másodperc.
+  Kapcsolódási időkorlát: 5 másodperc; teljes kérés: **120 másodperc rendelésenként**.
+  A folyamatban lévő küldés 180 másodpercig védett az ismételt beküldéstől
+  (120 másodperc kérés + 60 másodperc biztonsági idő a válasz mentésére).
+  Ezután is csak új, külön megerősített küldés indítható; automatikus újrapróbálás nincs.
 - A beállítás mentése nem indít próbaküldést. Titkot ne küldjünk chatben.
+
+A PHP/FPM és a webszerver/proxy kéréskorlátja is engedjen legalább 120 másodpercet,
+a kérés előkészítéséhez és az eredmény mentéséhez szükséges ráhagyással.
+Ezeket a `Http::timeout()` nem módosítja. A verziózott NAS Nginx-konfigurációban
+nincs külön `fastcgi_read_timeout`, ezért a hosszabb várakozás bevezetésekor ezt
+a runtime-beállítást is ellenőrizni/egyeztetni kell. Az alkalmazáskód módosítása
+önmagában nem változtat tárhely- vagy konténerkonfigurációt.
 
 ### Ideiglenes ERP tanúsítványkivételek
 

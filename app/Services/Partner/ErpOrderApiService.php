@@ -14,6 +14,10 @@ use Throwable;
 
 class ErpOrderApiService
 {
+    private const REQUEST_TIMEOUT_SECONDS = 120;
+
+    private const IN_FLIGHT_GRACE_SECONDS = 60;
+
     public function preview(array $ids): array
     {
         app(ErpOrderApiAuthorization::class)->authorize();
@@ -87,7 +91,7 @@ class ErpOrderApiService
             if ($last?->id !== ($entry['last_attempt_id'] ?? null)) {
                 $this->fail(__('partner.erp_api_attempt_changed'));
             }
-            if ($last?->status === 'sending' && $last->started_at->greaterThan(now()->subMinutes(2))) {
+            if ($last?->status === 'sending' && $last->started_at->greaterThan(now()->subSeconds(self::REQUEST_TIMEOUT_SECONDS + self::IN_FLIGHT_GRACE_SECONDS))) {
                 $this->fail(__('partner.erp_api_in_progress'));
             }
             if (($last || filled($order->sordid)) && ! $resend) {
@@ -138,7 +142,7 @@ class ErpOrderApiService
                 Log::warning('ERP order API certificate verification disabled for an explicitly approved endpoint', ['attempt_id' => $attempt->id]);
             }
             $response = Http::acceptJson()->asJson()->withHeaders(['Authorization' => $authorization])
-                ->connectTimeout(5)->timeout(30)->withOptions(['allow_redirects' => false, 'verify' => $verifyCertificate])
+                ->connectTimeout(5)->timeout(self::REQUEST_TIMEOUT_SECONDS)->withOptions(['allow_redirects' => false, 'verify' => $verifyCertificate])
                 ->post($settings->endpoint_url, $payload);
             $json = $response->json();
             $sordid = is_array($json) ? ($json['sordid'] ?? null) : null;

@@ -270,6 +270,44 @@ class ErpOrderApiTest extends TestCase
         Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => ! str_contains(json_encode($context), 'private-test-token'));
     }
 
+    public function test_erp_request_waits_up_to_120_seconds_and_keeps_the_five_second_connection_limit(): void
+    {
+        $this->apiStub = function ($request, $options) {
+            $this->assertSame(120, $options['timeout']);
+            $this->assertSame(5, $options['connect_timeout']);
+            $this->assertFalse($options['allow_redirects']);
+            $this->travel(90)->seconds();
+
+            return Http::response(['success' => true, 'sordid' => 331330], 200);
+        };
+        $this->assertSame('success', $this->send()['status']);
+        $this->assertSame(331330, $this->order->fresh()->sordid);
+        $this->assertSame(Order::STATUS_LOADED, $this->order->fresh()->status);
+        Http::assertSentCount(1);
+    }
+
+    #[DataProvider('activeRequestAges')]
+    public function test_resend_is_blocked_during_the_120_second_request_and_finalization_grace(int $age): void
+    {
+        $this->send();
+        $attempt = ErpOrderApiAttempt::sole();
+        $attempt->update(['status' => 'sending', 'started_at' => now()->subSeconds($age), 'finished_at' => null]);
+        try {
+            $this->send(resend: true);
+            $this->fail('The in-flight request must remain protected for three minutes.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('folyamatban', collect($exception->errors())->flatten()->first());
+        }
+        $this->assertSame('sending', $attempt->fresh()->status);
+        $this->assertSame(1, ErpOrderApiAttempt::count());
+        Http::assertSentCount(1);
+    }
+
+    public static function activeRequestAges(): array
+    {
+        return [[119], [120], [121], [179]];
+    }
+
     public function test_connection_refused_is_saved_in_audit_and_technical_log_and_displayed_in_results(): void
     {
         Log::spy();
