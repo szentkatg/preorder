@@ -7,10 +7,14 @@ use App\Livewire\Partner\SalesRepOrderSummary;
 use App\Models\Brand;
 use App\Models\Color;
 use App\Models\Currency;
+use App\Models\ExchangeRate;
+use App\Models\ItemAssortment;
 use App\Models\ItemMainGroup;
+use App\Models\Language;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderSheetType;
+use App\Models\OrderType;
 use App\Models\Partner;
 use App\Models\PartnerAddress;
 use App\Models\PartnerUser;
@@ -20,9 +24,12 @@ use App\Models\Product;
 use App\Models\Season;
 use App\Models\Size;
 use App\Models\Sku;
+use App\Models\Translation;
+use App\Services\LanguageResolver;
 use App\Services\Partner\SalesRepOrderSummaryService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Maatwebsite\Excel\Facades\Excel;
 use Tests\TestCase;
@@ -170,11 +177,10 @@ class OrderSummaryFiltersTest extends TestCase
             ->assertSet('summaryLoaded', true)->assertSee(__('partner.no_orders'));
     }
 
-    public function test_representative_column_uses_the_current_name_without_rebuilding_cached_order_totals(): void
+    public function test_representative_column_uses_the_current_name_after_a_master_data_change(): void
     {
         Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
         Partner::where('erp_partner_code', 'P000444')->update(['name' => 'Frissített képviselő']);
-        $this->mock(SalesRepOrderSummaryService::class)->shouldNotReceive('build');
         $page = Livewire::test(SalesRepOrderSummary::class)->set('summaryLoaded', true);
 
         $this->assertSame('P000444 – Frissített képviselő', $this->representativeCell($page, 'a-draft'));
@@ -337,5 +343,158 @@ class OrderSummaryFiltersTest extends TestCase
         $this->assertCount(3, $page->get('selectedSummaryOrderIds'));
         $page->set('summarySearch', 'denied');
         $this->assertSame([], $this->ids($page));
+    }
+
+    private function summaryRow($page, string $key = 'a-draft'): array
+    {
+        return $page->instance()->salesRepOrderSummaries->firstWhere('order_id', $this->orders[$key]->id);
+    }
+
+    public function test_reopening_and_filtering_reuse_totals_but_bulk_item_updates_refresh_them(): void
+    {
+        $aggregations = 0;
+        DB::listen(function ($query) use (&$aggregations): void {
+            if (str_contains($query->sql, 'SUM(') && str_contains($query->sql, 'order_items')) {
+                $aggregations++;
+            }
+        });
+        $first = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        $this->assertSame(2, $this->summaryRow($first)['quantity']);
+        $this->assertSame(1, $aggregations);
+        $second = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary')->set('summarySearch', 'Partner a');
+        $this->assertSame(2, $this->summaryRow($second)['quantity']);
+        $this->assertSame(1, $aggregations);
+        DB::table('order_items')->where('order_id', $this->orders['a-draft']->id)->update(['quantity' => 7]);
+        $second->set('summarySearch', '');
+        $this->assertSame(7, $this->summaryRow($second)['quantity']);
+        $this->assertSame(700.0, $this->summaryRow($second)['wholesale_value']);
+        $this->assertSame(2, $aggregations);
+    }
+
+    public function test_current_prices_statuses_addresses_and_exchange_rates_invalidate_cached_rows(): void
+    {
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        DB::table('price_list_items')->update(['net_price' => 125]);
+        $page->set('summarySearch', 'Partner a');
+        $this->assertSame(250.0, $this->summaryRow($page)['wholesale_value']);
+        DB::table('orders')->where('id', $this->orders['a-draft']->id)->update(['status' => 'submitted']);
+        DB::table('partner_addresses')->where('id', $this->addresses['a']->id)->update(['name' => 'Új címnév']);
+        $currencyId = $this->orders['a-draft']->currency_id;
+        ExchangeRate::create(['season_id' => $this->season->id, 'currency_id' => $currencyId, 'rate_to_huf' => 2, 'active' => true]);
+        $page->set('summarySearch', '');
+        $row = $this->summaryRow($page);
+        $this->assertSame('submitted', $row['status']);
+        $this->assertSame('Új címnév', $row['address_name']);
+        $this->assertSame(500.0, $row['wholesale_value_huf']);
+        DB::table('exchange_rates')->update(['rate_to_huf' => 3]);
+        $page->set('summarySearch', 'Partner a');
+        $this->assertSame(750.0, $this->summaryRow($page)['wholesale_value_huf']);
+    }
+
+    public function test_cache_expiry_rebuilds_instead_of_showing_an_empty_list(): void
+    {
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        $this->travel(6)->minutes();
+        $page->set('summarySearch', 'Partner a');
+        $this->assertSame(2, $this->summaryRow($page)['quantity']);
+        $this->assertCount(3, $this->ids($page));
+    }
+
+    public function test_granting_an_existing_address_adds_rows_without_reusing_a_narrower_cache(): void
+    {
+        Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        $this->user->addresses()->attach($this->addresses['denied']->id);
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        $this->assertContains($this->orders['denied']->id, $this->ids($page));
+    }
+
+    public function test_sql_totals_preserve_pack_contents_prices_empty_orders_and_missing_prices(): void
+    {
+        $order = $this->orders['a-draft'];
+        $piece = $order->items()->first()->sku;
+        $pack = Sku::create(['product_id' => $piece->product_id, 'color_id' => $piece->color_id, 'size_id' => $piece->size_id,
+            'sku_code' => 'PACK', 'sku_name' => 'Pack', 'type' => 'assortment']);
+        ItemAssortment::create(['product_id' => $piece->product_id, 'color_id' => $piece->color_id,
+            'assortment_sku_id' => $pack->id, 'component_sku_id' => $piece->id, 'quantity' => 6]);
+        $secondPiece = Sku::create(['product_id' => $piece->product_id, 'color_id' => $piece->color_id, 'size_id' => $piece->size_id,
+            'sku_code' => 'SECOND', 'sku_name' => 'Second component', 'type' => 'piece']);
+        ItemAssortment::create(['product_id' => $piece->product_id, 'color_id' => $piece->color_id,
+            'assortment_sku_id' => $pack->id, 'component_sku_id' => $secondPiece->id, 'quantity' => 2]);
+        OrderItem::create(['order_id' => $order->id, 'sku_id' => $pack->id, 'quantity' => 3, 'unit_price' => 999, 'line_total' => 2997]);
+        $list = $order->priceList;
+        $retail = PriceList::create(['code' => 'RETAIL', 'name' => 'Retail', 'type' => 'retail', 'currency_id' => $list->currency_id]);
+        $list->update(['retail_price_list_id' => $retail->id]);
+        PriceListItem::create(['price_list_id' => $retail->id, 'season_id' => $this->season->id, 'product_id' => $piece->product_id, 'net_price' => 250.50]);
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary');
+        $row = $this->summaryRow($page);
+        $this->assertSame(26, $row['quantity']);
+        $this->assertSame(2600.0, $row['wholesale_value']);
+        $this->assertSame(6513.0, $row['retail_value']);
+        $this->assertSame(0, $this->summaryRow($page, 'c-empty')['quantity']);
+        DB::table('price_list_items')->where('price_list_id', $list->id)->delete();
+        $page->set('summarySearch', 'Partner a');
+        $this->assertSame(26, $this->summaryRow($page)['quantity']);
+        $this->assertSame(0.0, $this->summaryRow($page)['wholesale_value']);
+        DB::table('item_assortments')->where('component_sku_id', $piece->id)->update(['quantity' => 4]);
+        $page->set('summarySearch', '');
+        $this->assertSame(20, $this->summaryRow($page)['quantity']);
+        DB::table('item_assortments')->update(['quantity' => 0]);
+        $page->set('summarySearch', 'Partner a');
+        $this->assertSame(5, $this->summaryRow($page)['quantity']);
+    }
+
+    public function test_translation_queries_are_bounded_by_distinct_types_not_order_count(): void
+    {
+        $language = Language::firstOrCreate(['code' => 'HU'], ['name' => 'Magyar', 'active' => true]);
+        $language->update(['active' => true]);
+        session(['partner.language_id' => $language->id]);
+        $type = OrderType::where('code', 'VRELO')->firstOrFail();
+        DB::table('orders')->update(['order_type_id' => $type->id]);
+        for ($index = 0; $index < 30; $index++) {
+            $copy = $this->orders['a-draft']->replicate();
+            $copy->reference_number = 'PERF-'.$index;
+            $copy->order_type_id = $type->id;
+            $copy->save();
+        }
+        $queries = 0;
+        $statements = [];
+        DB::listen(function ($event) use (&$queries, &$statements): void {
+            if (str_contains($event->sql, 'from "translations"') || str_contains($event->sql, 'from "languages"')) {
+                $queries++;
+                $statements[] = $event->sql;
+            }
+        });
+        $component = new SalesRepOrderSummary;
+        $orders = $component->getAccessibleOrdersProperty();
+        $queries = 0;
+        $statements = [];
+        $rows = app(SalesRepOrderSummaryService::class)->build($orders);
+        $this->assertCount(36, $rows);
+        // CLI requests can probe browser-language fallbacks before HU; the bound
+        // remains constant for two distinct labels, regardless of the 36 orders.
+        $this->assertLessThanOrEqual(8, $queries, implode("\n", $statements));
+    }
+
+    public function test_translation_edits_and_language_changes_do_not_reuse_stale_labels(): void
+    {
+        $hu = Language::firstOrCreate(['code' => 'HU'], ['name' => 'Magyar', 'active' => true]);
+        $en = Language::firstOrCreate(['code' => 'EN'], ['name' => 'English', 'active' => true]);
+        $hu->update(['active' => true]);
+        $en->update(['active' => true]);
+        $languageForRequest = $hu;
+        $this->mock(LanguageResolver::class)->shouldReceive('resolve')->andReturnUsing(function () use (&$languageForRequest) {
+            return $languageForRequest;
+        });
+        foreach ([$hu->id => 'HU táska', $en->id => 'EN bags'] as $languageId => $value) {
+            Translation::updateOrCreate(['entity' => 'order_sheet_type', 'entity_code' => $this->type->code,
+                'field' => 'name', 'language_id' => $languageId], ['value' => $value]);
+        }
+        session(['partner.language_id' => $hu->id]);
+        $page = Livewire::test(SalesRepOrderSummary::class)->call('loadSummary')->assertSee('HU táska');
+        DB::table('translations')->where('entity', 'order_sheet_type')->where('language_id', $hu->id)->update(['value' => 'Javított táska']);
+        $page->set('summarySearch', 'Partner a')->assertSee('Javított táska')->assertDontSee('HU táska');
+        session(['partner.language_id' => $en->id]);
+        $languageForRequest = $en;
+        $page->dispatch('partner-interface-language-changed', locale: 'hu')->assertSee('EN bags')->assertDontSee('Javított táska');
     }
 }

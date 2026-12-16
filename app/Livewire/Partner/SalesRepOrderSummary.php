@@ -7,13 +7,16 @@ use App\Livewire\Partner\Concerns\RequiresSelectedPartnerSeason;
 use App\Models\Order;
 use App\Models\Partner;
 use App\Models\PartnerUser;
+use App\Services\LanguageResolver;
 use App\Services\Partner\ErpOrderApiAuthorization;
 use App\Services\Partner\ErpOrderExportService;
 use App\Services\Partner\OrderSubmissionService;
+use App\Services\Partner\OrderSummaryCacheVersion;
 use App\Services\Partner\PartnerSeasonContext;
 use App\Services\Partner\SalesRepOrderSummaryService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -231,12 +234,24 @@ class SalesRepOrderSummary extends Component
 
     public function loadSummary(): void
     {
-        $summaries = app(SalesRepOrderSummaryService::class)
-            ->build($this->accessibleOrders)
-            ->values()
-            ->all();
-
-        Cache::put($this->summaryCacheKey(), $summaries, now()->addMinutes(15));
+        $key = $this->summaryCacheKey();
+        $revision = app(OrderSummaryCacheVersion::class)->version();
+        // Never persist uncommitted business data in the shared cache. Use an
+        // in-process store for a caller that is inside a transaction.
+        $cache = DB::connection()->transactionLevel() > 0 ? Cache::store('array') : Cache::store();
+        $entry = $cache->get($key);
+        if (is_array($entry) && ($entry['revision'] ?? null) === $revision && is_array($entry['rows'] ?? null)) {
+            $summaries = $entry['rows'];
+        } else {
+            $summaries = app(SalesRepOrderSummaryService::class)->build($this->accessibleOrders)->values()->all();
+            if (app(OrderSummaryCacheVersion::class)->version() === $revision) {
+                // Stable key: revisions replace an entry rather than accumulating
+                // a new large cache file after every order/price edit.
+                $cache->put($key, ['revision' => $revision, 'rows' => $summaries], now()->addMinutes(5));
+            }
+        }
+        $accessibleIds = $this->accessibleOrders->pluck('id')->flip();
+        $summaries = collect($summaries)->filter(fn (array $row) => $accessibleIds->has((int) ($row['order_id'] ?? 0)))->values()->all();
 
         $this->salesRepOrderSummariesCache = collect($summaries);
         $this->filteredSummariesCache = null;
@@ -274,11 +289,15 @@ class SalesRepOrderSummary extends Component
             return $this->salesRepOrderSummariesCache;
         }
 
-        $accessibleIds = $this->accessibleOrders->pluck('id')->flip();
+        if (! $this->summaryLoaded) {
+            return collect();
+        }
 
-        return $this->salesRepOrderSummariesCache = collect(
-            Cache::get($this->summaryCacheKey(), [])
-        )->filter(fn (array $summary) => $accessibleIds->has((int) ($summary['order_id'] ?? 0)))->values();
+        // Re-evaluate current access and the shared data revision on every request.
+        // A cache expiry/revocation must not show empty or stale cached rows.
+        $this->loadSummary();
+
+        return $this->salesRepOrderSummariesCache;
     }
 
     public function getFilteredSalesRepOrderSummariesProperty(): Collection
@@ -538,6 +557,10 @@ class SalesRepOrderSummary extends Component
 
     protected function summaryCacheKey(): string
     {
-        return 'order-selector:sales-rep-summary:v4:'.(int) auth('partner')->id().':'.PartnerSeasonContext::id().':'.app()->getLocale();
+        $context = [(int) auth('partner')->id(), PartnerSeasonContext::id(), app()->getLocale(),
+            app(LanguageResolver::class)->resolve()?->id,
+            $this->accessibleOrders->pluck('id')->all()];
+
+        return 'order-selector:sales-rep-summary:v5:'.hash('sha256', json_encode($context, JSON_THROW_ON_ERROR));
     }
 }
