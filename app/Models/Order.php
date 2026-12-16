@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Services\Orders\OrderReferenceNumbers;
+use App\Services\Orders\OrderTotalsQuery;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 
@@ -105,17 +107,34 @@ class Order extends Model
 
     public function getTotalOrderedUnitsAttribute(): int
     {
+        if (array_key_exists('admin_total_ordered_units', $this->attributes)) {
+            return (int) $this->attributes['admin_total_ordered_units'];
+        }
+
         return $this->items->sum('quantity');
     }
 
     public function getTotalEffectiveQuantityAttribute(): int
     {
+        if (array_key_exists('admin_total_effective_quantity', $this->attributes)) {
+            return (int) $this->attributes['admin_total_effective_quantity'];
+        }
+
         return $this->items->sum(fn ($item) => $item->effective_quantity);
     }
 
     public function getTotalValueAttribute(): float
     {
+        if (array_key_exists('admin_total_value', $this->attributes)) {
+            return (float) $this->attributes['admin_total_value'];
+        }
+
         return $this->items->sum('line_total');
+    }
+
+    public function scopeWithAdminTotals(Builder $query): Builder
+    {
+        return OrderTotalsQuery::apply($query);
     }
 
     public function isSubmitted(): bool

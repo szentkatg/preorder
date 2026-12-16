@@ -12,6 +12,7 @@ use App\Models\PricingCalculationRow;
 use App\Models\PricingParameter;
 use App\Models\Translation;
 use App\Models\User;
+use App\Services\Orders\OrderTotalsQuery;
 use App\Services\Pricing\DistributorComparison;
 use App\Services\Pricing\OutletComparison;
 use App\Services\Pricing\PreviousSeasonRetailPriceService;
@@ -338,16 +339,10 @@ class AdminResourceTable
 
     private static function configureOrderTotalColumn(Column $column): void
     {
-        $subquery = match ($column->getName()) {
-            'total_ordered_units' => fn (): QueryBuilder => self::orderTotalSubquery('order_items.quantity'),
-            'total_effective_quantity' => fn (): QueryBuilder => self::orderEffectiveQuantitySubquery(),
-            'total_value' => fn (): QueryBuilder => self::orderTotalSubquery('order_items.line_total'),
-            default => null,
-        };
-
-        if ($subquery === null) {
+        if (! in_array($column->getName(), OrderTotalsQuery::COLUMNS, true)) {
             return;
         }
+        $subquery = fn (): QueryBuilder => OrderTotalsQuery::forColumn($column->getName());
 
         $column
             ->sortable(
@@ -362,7 +357,12 @@ class AdminResourceTable
                         return $query->whereRaw('1 = 0');
                     }
 
-                    return $query->where($subquery(), '=', $search);
+                    // Give the scalar SUM numeric affinity on SQLite as well as
+                    // MySQL. Stored monetary totals have two decimal places.
+                    $value = $subquery();
+
+                    return $query->whereRaw('CAST(('.$value->toSql().') AS DECIMAL(30, 2)) = ?',
+                        [...$value->getBindings(), $search]);
                 },
                 isIndividual: true,
             );
@@ -449,31 +449,6 @@ SQL;
                 ),
                 isIndividual: true,
             );
-    }
-
-    private static function orderTotalSubquery(string $expression): QueryBuilder
-    {
-        return DB::table('order_items')
-            ->selectRaw("COALESCE(SUM({$expression}), 0)")
-            ->whereColumn('order_items.order_id', 'orders.id');
-    }
-
-    private static function orderEffectiveQuantitySubquery(): QueryBuilder
-    {
-        return DB::table('order_items')
-            ->selectRaw(<<<'SQL'
-COALESCE(SUM(
-    order_items.quantity * COALESCE(
-        NULLIF((
-            SELECT SUM(item_assortments.quantity)
-            FROM item_assortments
-            WHERE item_assortments.assortment_sku_id = order_items.sku_id
-        ), 0),
-        1
-    )
-), 0)
-SQL)
-            ->whereColumn('order_items.order_id', 'orders.id');
     }
 
     private static function assortmentContentSubquery(): QueryBuilder
