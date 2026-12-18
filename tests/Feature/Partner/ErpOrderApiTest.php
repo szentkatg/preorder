@@ -270,31 +270,35 @@ class ErpOrderApiTest extends TestCase
         Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => ! str_contains(json_encode($context), 'private-test-token'));
     }
 
-    public function test_erp_request_waits_up_to_120_seconds_and_keeps_the_five_second_connection_limit(): void
+    public function test_erp_request_waits_up_to_300_seconds_and_keeps_the_five_second_connection_limit(): void
     {
+        $this->freezeTime();
         $this->apiStub = function ($request, $options) {
-            $this->assertSame(120, $options['timeout']);
+            $this->assertSame(300, $options['timeout']);
             $this->assertSame(5, $options['connect_timeout']);
             $this->assertFalse($options['allow_redirects']);
-            $this->travel(90)->seconds();
+            $this->travel(270)->seconds();
 
             return Http::response(['success' => true, 'sordid' => 331330], 200);
         };
         $this->assertSame('success', $this->send()['status']);
         $this->assertSame(331330, $this->order->fresh()->sordid);
         $this->assertSame(Order::STATUS_LOADED, $this->order->fresh()->status);
+        $attempt = ErpOrderApiAttempt::sole();
+        $this->assertEquals(270, $attempt->started_at->diffInSeconds($attempt->finished_at));
         Http::assertSentCount(1);
     }
 
     #[DataProvider('activeRequestAges')]
-    public function test_resend_is_blocked_during_the_120_second_request_and_finalization_grace(int $age): void
+    public function test_resend_is_blocked_during_the_300_second_request_and_finalization_grace(int $age): void
     {
+        $this->freezeTime();
         $this->send();
         $attempt = ErpOrderApiAttempt::sole();
         $attempt->update(['status' => 'sending', 'started_at' => now()->subSeconds($age), 'finished_at' => null]);
         try {
             $this->send(resend: true);
-            $this->fail('The in-flight request must remain protected for three minutes.');
+            $this->fail('The in-flight request must remain protected for six minutes.');
         } catch (ValidationException $exception) {
             $this->assertStringContainsString('folyamatban', collect($exception->errors())->flatten()->first());
         }
@@ -305,7 +309,7 @@ class ErpOrderApiTest extends TestCase
 
     public static function activeRequestAges(): array
     {
-        return [[119], [120], [121], [179]];
+        return [[119], [120], [121], [179], [299], [300], [301], [359]];
     }
 
     public function test_connection_refused_is_saved_in_audit_and_technical_log_and_displayed_in_results(): void
@@ -825,14 +829,21 @@ class ErpOrderApiTest extends TestCase
         $this->assertSame(331330, $this->order->fresh()->sordid);
     }
 
-    public function test_expired_in_flight_attempt_is_preserved_as_uncertain_before_confirmed_resend(): void
+    #[DataProvider('expiredRequestAges')]
+    public function test_expired_in_flight_attempt_is_preserved_as_uncertain_before_confirmed_resend(int $age): void
     {
+        $this->freezeTime();
         $this->send();
         $attempt = ErpOrderApiAttempt::first();
-        $attempt->update(['status' => 'sending', 'started_at' => now()->subMinutes(3), 'finished_at' => null]);
+        $attempt->update(['status' => 'sending', 'started_at' => now()->subSeconds($age), 'finished_at' => null]);
         $this->assertSame('success', $this->send(resend: true)['status']);
         $this->assertSame('uncertain', $attempt->fresh()->status);
         $this->assertSame(2, ErpOrderApiAttempt::count());
+    }
+
+    public static function expiredRequestAges(): array
+    {
+        return [[360], [361]];
     }
 
     public function test_invalid_second_order_prevents_the_entire_batch_from_starting(): void

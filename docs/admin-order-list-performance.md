@@ -26,3 +26,29 @@ nem változnak. Ez külön útvonal a partnerportál aktuális árlistás össze
 1 lekérdezéssel, 19,67 ms alatt adta vissza; minden vizsgált érték egyezett.
 Ez az oszlopértékek előállítása, nem a teljes böngészős oldalbetöltés mérése.
 A méréskor az új alkalmazáskód még nem volt kitelepítve, üzleti adat nem változott.
+
+## Könnyített megjelenítés
+
+Az Orders lista megtekintés/szerkesztés művelete továbbra is a Filament eredeti
+`ViewAction` / `EditAction` jogosultságellenőrzését és az eredeti céloldalakat
+használja. A normál GET navigációhoz kisebb, feliratos link készül: soronként nem
+generálunk újra SVG-ikonokat és Livewire-művelethez tartozó attribútumokat.
+Letiltott, modális, megerősítést kérő vagy POST műveletnél az eredeti megjelenítő
+marad. A tiltott művelethez nem készül link; a céloldal saját jogosultságellenőrzése
+is megmarad. A link felirata és URL-je HTML-escape-elt.
+
+A sor céloldalát közvetlenül, a rendelés megtekintési, majd szerkesztési
+jogosultságával oldjuk fel. Nem keressük újra a modális sorakciót és nem klónozzuk
+ehhez a műveleteket. Más adminlisták nem változnak. A lapméret továbbra is 100,
+a lapozási lehetőségek, az oszlopnézetek, a szűrők, a kijelölés és az export
+változatlanok. Nem gyorsítótárazzuk a felhasználóhoz kötött HTML-t vagy a
+jogosultságokat.
+
+2026-12-17-i csak olvasó próba, 862 rendelés / 309882 tétel mellett, 100 sorral:
+az új linkek külön diagnosztikai folyamatban, szerverre telepítés nélkül futottak.
+Mindkét változat 83 SQL-lekérdezést végzett, az új 200 navigációs linket mutatott.
+A teljes HTML 3649457-ről 3480457 bájtra csökkent. A PHP processzorideje az aktuális
+régi változattal 2543 ms, az újjal 2081 ms volt (kb. 18%-kal kevesebb). A teljes
+előállítás 2728 / 2641 ms volt; ezek parancssori kernelmérések, nem böngészős idők.
+A korábban látott 25 másodperces runqueue-várakozás egyik friss próbában sem
+jelentkezett, ezért annak megszűnését nem tulajdonítjuk ennek a módosításnak.

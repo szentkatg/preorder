@@ -14,7 +14,7 @@ use Throwable;
 
 class ErpOrderApiService
 {
-    private const REQUEST_TIMEOUT_SECONDS = 120;
+    private const REQUEST_TIMEOUT_SECONDS = 300;
 
     private const IN_FLIGHT_GRACE_SECONDS = 60;
 

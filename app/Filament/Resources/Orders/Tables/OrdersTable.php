@@ -2,9 +2,12 @@
 
 namespace App\Filament\Resources\Orders\Tables;
 
+use App\Filament\Resources\Orders\OrderResource;
+use App\Filament\Resources\Orders\Tables\Actions\CompactOrderEditAction;
+use App\Filament\Resources\Orders\Tables\Actions\CompactOrderViewAction;
+use App\Models\Order;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
-use Filament\Actions\EditAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
@@ -16,6 +19,10 @@ class OrdersTable
     {
         return $table
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->withAdminTotals())
+            // Both actions have dedicated pages: do not discover a modal action
+            // and clone/resolve its URL again for each rendered row.
+            ->recordAction(null)
+            ->recordUrl(fn (Order $record): ?string => self::recordUrl($record))
             ->columns([
                 TextColumn::make('id')
                     ->label('#')
@@ -109,12 +116,24 @@ class OrdersTable
                     ]),
             ])
             ->recordActions([
-                EditAction::make(),
+                CompactOrderViewAction::make(),
+                CompactOrderEditAction::make(),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
                     DeleteBulkAction::make(),
                 ]),
             ]);
+    }
+
+    private static function recordUrl(Order $record): ?string
+    {
+        foreach (['view', 'edit'] as $page) {
+            if (OrderResource::{'can'.ucfirst($page)}($record)) {
+                return OrderResource::getUrl($page, ['record' => $record]);
+            }
+        }
+
+        return null;
     }
 }

@@ -3,7 +3,9 @@
 namespace Tests\Feature\Admin;
 
 use App\Exports\AdminTableExport;
+use App\Filament\Resources\Orders\OrderResource;
 use App\Filament\Resources\Orders\Pages\ListOrders;
+use App\Filament\Resources\Orders\Tables\Actions\CompactOrderViewAction;
 use App\Models\Brand;
 use App\Models\Color;
 use App\Models\Currency;
@@ -31,6 +33,8 @@ use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -90,6 +94,67 @@ class OrderListTotalsTest extends TestCase
     private function totals(Order $order): array
     {
         return [$order->total_ordered_units, $order->total_effective_quantity, $order->total_value];
+    }
+
+    public function test_record_links_are_small_direct_get_links_with_the_original_destinations(): void
+    {
+        $table = Livewire::test(ListOrders::class)->instance()->getTable();
+        $order = $this->orders['mixed'];
+        foreach (['view', 'edit'] as $name) {
+            $action = clone $table->getAction($name);
+            $action->record($order);
+            $html = $action->toHtml();
+            $this->assertStringContainsString('data-compact-order-link="'.$name.'"', $html);
+            $this->assertStringContainsString('href="'.e(OrderResource::getUrl($name, ['record' => $order])).'"', $html);
+            $this->assertStringNotContainsString('wire:click', $html);
+            $this->assertStringNotContainsString('<svg', $html);
+            $this->assertLessThan(500, strlen($html));
+        }
+        $this->assertNull($table->getRecordAction($order));
+        $this->assertSame(OrderResource::getUrl('view', ['record' => $order]), $table->getRecordUrl($order));
+        $this->assertSame(100, $table->getDefaultPaginationPageOption());
+    }
+
+    #[DataProvider('recordLinkPermissions')]
+    public function test_compact_links_and_row_destination_respect_each_record_policy(bool $view, bool $edit): void
+    {
+        $user = User::factory()->create();
+        $user->assignRole(Role::findOrCreate('orders_test', 'web'));
+        foreach (['ViewAny:Order', ...($view ? ['View:Order'] : []), ...($edit ? ['Update:Order'] : [])] as $permission) {
+            $user->givePermissionTo(Permission::findOrCreate($permission, 'web'));
+        }
+        $this->actingAs($user, 'web');
+        $page = Livewire::test(ListOrders::class)->assertSuccessful();
+        $order = $this->orders['mixed'];
+        $table = $page->instance()->getTable();
+        foreach (['view' => $view, 'edit' => $edit] as $name => $allowed) {
+            $action = clone $table->getAction($name);
+            $action->record($order);
+            $this->assertSame(! $allowed, $action->isHidden());
+            if (! $allowed) {
+                $this->assertSame('', $action->toHtml());
+            }
+        }
+        $destination = $view ? 'view' : ($edit ? 'edit' : null);
+        $this->assertSame($destination ? OrderResource::getUrl($destination, ['record' => $order]) : null, $table->getRecordUrl($order));
+    }
+
+    public static function recordLinkPermissions(): array
+    {
+        return ['view only' => [true, false], 'edit only' => [false, true], 'neither' => [false, false]];
+    }
+
+    public function test_compact_link_escapes_text_and_disabled_links_use_the_standard_renderer(): void
+    {
+        $table = Livewire::test(ListOrders::class)->instance()->getTable();
+        $action = clone $table->getAction('view');
+        $this->assertInstanceOf(CompactOrderViewAction::class, $action);
+        $action->record($this->orders['mixed'])->label('<img src=x onerror=alert(1)>');
+        $this->assertStringNotContainsString('<img', $action->toHtml());
+        $this->assertStringContainsString('&lt;img', $action->toHtml());
+        $action->disabled();
+        $this->assertStringNotContainsString('data-compact-order-link=', $action->toHtml());
+        $this->assertStringNotContainsString('href=', $action->toHtml());
     }
 
     public function test_projected_totals_equal_existing_accessors_without_loading_any_items_or_skus(): void
